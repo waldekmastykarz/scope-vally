@@ -1,0 +1,26 @@
+# Build output
+dist/
+*.tsbuildinfo
+*.tgz
+
+# Generated evaluation state and artifacts
+.tmp/
+.evals/
+.test-work/
+
+# Dependencies and test output
+node_modules/
+coverage/
+.nyc_output/
+
+# Local configuration and logs
+*.log
+.env
+.env.*
+!.env.example
+
+# Editor and operating-system metadata
+.DS_Store
+.idea/
+.vscode/
+*.swp

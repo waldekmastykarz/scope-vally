@@ -49,7 +49,7 @@
   },
   "devDependencies": {
     "@microsoft/vally": "^0.20.0",
-    "@microsoft/vally-cli": "^0.20.0",
+    "@microsoft/vally-cli": "^0.21.0",
     "@types/node": "^22.20.5",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"

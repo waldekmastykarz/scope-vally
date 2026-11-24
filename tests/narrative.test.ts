@@ -10,7 +10,7 @@ afterEach(async () => {
   await rm(workingDirectory, { recursive: true, force: true });
 });
 
-vi.mock("@github/copilot-sdk", () => ({
+vi.mock("@microsoft/copilot-sdk", () => ({
   approveAll: vi.fn(),
   defineTool: (_name: string, definition: Record<string, unknown>) => definition,
 }));
@@ -96,8 +96,8 @@ describe("generateReadoutNarrative", () => {
         const targetFile = JSON.parse(await readFile(join(workingDirectory, "trials-2.json"), "utf8"));
         expect(baselineFile).toMatchObject({ profileId: "baseline", trials: [{ trajectoryEvents: [{ type: "baseline-evidence" }] }] });
         expect(targetFile).toMatchObject({ profileId: "target", trials: [{ trajectoryEvents: [{ type: "target-evidence" }] }] });
-        expect(await config.tools[0].handler({ keyFinding: "Finding" })).toMatchObject({ ok: false });
-        await config.tools[0].handler({
+        expect(await config.tools.definitions[0].handler({ keyFinding: "Finding" })).toMatchObject({ ok: false });
+        await config.tools.definitions[0].handler({
           keyFinding: "Finding",
           criteriaAnalysis: "Analysis",
           profileNarratives: { baseline: "Baseline narrative", target: "Target narrative" },

@@ -1,4 +1,4 @@
-import { approveAll, defineTool } from "@github/copilot-sdk";
+import { approveAll, defineTool } from "@microsoft/copilot-sdk";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -163,9 +163,9 @@ export async function generateReadoutNarrative(
   try {
     const session = await client.createSession({
       model: options.model,
-      onPermissionRequest: approveAll,
+      permissions: { onRequest: approveAll },
       workingDirectory: options.workingDirectory,
-      tools: [submitNarrative],
+      tools: { definitions: [submitNarrative] },
     });
     try {
       await session.sendAndWait({ prompt: `${NARRATIVE_PROMPT}\n\n${JSON.stringify(payload, null, 2)}` }, NARRATIVE_TIMEOUT_MS);

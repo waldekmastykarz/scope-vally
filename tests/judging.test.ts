@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@github/copilot-sdk", () => ({
+vi.mock("@microsoft/copilot-sdk", () => ({
   approveAll: vi.fn(),
   defineTool: (name: string, config: Record<string, unknown>) => ({ name, ...config }),
 }));
@@ -29,7 +29,7 @@ describe("criterion judge isolation", () => {
         return {
           sendAndWait: async ({ prompt }: { prompt: string }) => {
             prompts.push(prompt);
-            const tool = sessionConfig.tools[0];
+            const tool = sessionConfig.tools.definitions[0];
             await tool.handler({ result: "pass", reason: `secret-${prompts.length}`, evidence: [] });
             return { data: { content: "" } };
           },
@@ -61,7 +61,7 @@ describe("criterion judge isolation", () => {
     const client = {
       createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
         sendAndWait: async () => {
-          const tool = sessionConfig.tools[0];
+          const tool = sessionConfig.tools.definitions[0];
           responses.push(await tool.handler({ result: "pass", reason: "ok", evidence: "[]" }));
           responses.push(await tool.handler({ result: "pass", reason: "ok", evidence: [] }));
           return { data: { content: "" } };
@@ -93,7 +93,7 @@ describe("criterion judge isolation", () => {
         sendAndWait: async () => {
           attempt++;
           if (attempt === 3) {
-            await sessionConfig.tools[0].handler({ result: "pass", reason: "verified", evidence: [] });
+            await sessionConfig.tools.definitions[0].handler({ result: "pass", reason: "verified", evidence: [] });
           }
         },
         disconnect: vi.fn(),
@@ -159,7 +159,10 @@ describe("criterion judge isolation", () => {
       { reasoningEffort: "max", turnTimeoutMs: 12_000 },
     )).rejects.toThrow("after 3 attempts");
 
-    expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({ model: "judge", reasoningEffort: "max" }));
+    expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      model: "judge",
+      inference: { reasoningEffort: "max" },
+    }));
     expect(sendAndWait).toHaveBeenCalledWith(expect.anything(), 12_000);
   });
 
@@ -178,7 +181,7 @@ describe("criterion judge isolation", () => {
       "task",
     )).rejects.toThrow();
 
-    expect(client.createSession.mock.calls[0]?.[0]).not.toHaveProperty("reasoningEffort");
+    expect(client.createSession.mock.calls[0]?.[0]).not.toHaveProperty("inference");
     expect(sendAndWait).toHaveBeenCalledWith(expect.anything(), 300_000);
   });
 
@@ -220,7 +223,7 @@ describe("prompted Run gate", () => {
     const client = {
       createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
         sendAndWait: async () => {
-          await sessionConfig.tools[0].handler({
+          await sessionConfig.tools.definitions[0].handler({
             result: "inapplicable",
             reason: "No safe offline path exists",
             evidence: ["The entry point requires live credentials before startup"],
@@ -261,7 +264,7 @@ describe("prompted Run gate", () => {
       createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
         sendAndWait: async ({ prompt }: { prompt: string }) => {
           expect(prompt).toContain("Changes made by earlier execution gates persist");
-          await sessionConfig.tools[0].handler({
+          await sessionConfig.tools.definitions[0].handler({
             result: "pass",
             reason: "Used the dependencies restored during Build",
             evidence: ["The persisted virtual environment provided the imported package"],
@@ -297,7 +300,7 @@ describe("prompted Build gate", () => {
         sendAndWait: async ({ prompt }: { prompt: string }) => {
           expect(prompt).toContain("Build success criteria");
           expect(prompt).toContain("submit_build_gate");
-          await sessionConfig.tools[0].handler({
+          await sessionConfig.tools.definitions[0].handler({
             result: "pass",
             reason: "Package restoration and compilation succeeded",
             evidence: ["pip install and compileall exited with code 0"],
@@ -343,7 +346,7 @@ describe("behavior evidence identities", () => {
     const client = {
       createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
         sendAndWait: async () => {
-          await sessionConfig.tools[0].handler({
+          await sessionConfig.tools.definitions[0].handler({
             behaviorObservations: [{
               behavior: "CorrectOutcome",
               category: "Execution",
@@ -390,7 +393,7 @@ describe("behavior evidence identities", () => {
       createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
         sendAndWait: async ({ prompt }: { prompt: string }) => {
           prompts.push(prompt);
-          await sessionConfig.tools[0].handler({
+          await sessionConfig.tools.definitions[0].handler({
             behaviorObservations: [{
               behavior: "CorrectOutcome",
               category: "Execution",

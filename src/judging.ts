@@ -1,4 +1,4 @@
-import { approveAll, defineTool } from "@github/copilot-sdk";
+import { approveAll, defineTool } from "@microsoft/copilot-sdk";
 import { z } from "zod";
 import type { ScopeGraderConfig } from "./config.js";
 import type {
@@ -183,9 +183,9 @@ export async function evaluateCriterion(
       });
       session = await client.createSession({
         ...judgeSessionSettings(model, options),
-        onPermissionRequest: approveAll,
+        permissions: { onRequest: approveAll },
         workingDirectory: workspace,
-        tools: [submitVerdict],
+        tools: { definitions: [submitVerdict] },
       });
       await sendJudgePrompt(
         session,
@@ -261,9 +261,9 @@ async function evaluatePromptedExecutionGate(
   });
   const session = await client.createSession({
     ...judgeSessionSettings(model, options),
-    onPermissionRequest: approveAll,
+    permissions: { onRequest: approveAll },
     workingDirectory: workspace,
-    tools: [submitVerdict],
+    tools: { definitions: [submitVerdict] },
   });
   try {
     await sendJudgePrompt(
@@ -316,9 +316,9 @@ export async function analyzeBehavior(
   });
   const session = await client.createSession({
     ...judgeSessionSettings(model, options),
-    onPermissionRequest: approveAll,
+    permissions: { onRequest: approveAll },
     workingDirectory: workspace,
-    tools: [submitBehavior],
+    tools: { definitions: [submitBehavior] },
   });
   try {
     await sendJudgePrompt(

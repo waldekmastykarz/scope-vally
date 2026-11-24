@@ -1,4 +1,4 @@
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { abortReason, throwIfAborted } from "./abort.js";
 
 export interface JudgeResponse {
@@ -24,7 +24,7 @@ export interface ScopeJudgeOptions {
 export function judgeSessionSettings(model: string, options: ScopeJudgeOptions = {}): Record<string, unknown> {
   return {
     model,
-    ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+    ...(options.reasoningEffort ? { inference: { reasoningEffort: options.reasoningEffort } } : {}),
   };
 }
 
@@ -66,7 +66,10 @@ export interface ScopeJudgeClient {
 export type ScopeJudgeClientFactory = () => ScopeJudgeClient;
 
 export const createCopilotJudgeClient: ScopeJudgeClientFactory = () =>
-  new CopilotClient() as unknown as ScopeJudgeClient;
+  new CopilotClient({
+    mode: "coding-agent",
+    runtime: RuntimeConnection.forSpawnedStdio(),
+  }) as unknown as ScopeJudgeClient;
 
 export async function withJudgeClient<T>(
   factory: ScopeJudgeClientFactory,

@@ -52,7 +52,7 @@ function input(configuration: Record<string, unknown>) {
 }
 
 describe("ScopeGrader", () => {
-  it("judges remaining criteria after failed Select but excludes the run from comparison", async () => {
+  it("blocks quality criteria without judging them after failed Select", async () => {
     const evaluate = vi.fn(async (_client, _factory, criterion: ScopeGraderConfig["criteria"][number]) =>
       resultFor(criterion, criterion.classification === "prerequisite" ? "failed" : "passed"),
     );
@@ -63,8 +63,8 @@ describe("ScopeGrader", () => {
     );
     const scope = result.metadata?.scope as any;
 
-    expect(evaluate).toHaveBeenCalledTimes(2);
-    expect(scope.criteria[1].state).toBe("passed");
+    expect(evaluate).toHaveBeenCalledOnce();
+    expect(scope.criteria[1]).toMatchObject({ name: "Quality", state: "prerequisite-blocked" });
     expect(scope.gates.select.state).toBe("failed");
     expect(scope.gates.build.state).toBe("failed");
     expect(base.evaluateGate).not.toHaveBeenCalled();

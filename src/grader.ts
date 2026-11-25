@@ -226,6 +226,16 @@ export class ScopeGrader implements Grader {
         (criterion) => criterion.classification !== "prerequisite",
       );
       for (const [index, criterion] of remaining.entries()) {
+        if (gates.select.state !== "passed") {
+          criteria.push({
+            name: criterion.name,
+            classification: criterion.classification,
+            state: "prerequisite-blocked",
+            reason: `Not evaluated because select was ${gates.select.state}`,
+            evidence: [],
+          });
+          continue;
+        }
         criteria.push(
           await this.runCriterion(
             client,

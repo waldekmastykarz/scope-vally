@@ -353,7 +353,7 @@ function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
       } : {}),
       gates: Object.fromEntries(Object.entries(trial.scope!.gates).map(([name, gate]) => [name, { status: gateStatus(gate.state) }])),
       criteriaResults: Object.fromEntries(trial.scope!.criteria.map((criterion) => [criterion.name, {
-        result: criterion.state === "passed" ? "pass" : criterion.state === "failed" ? "fail" : "skipped",
+        result: criterionResult(criterion.state),
         reason: criterion.reason,
         ...(criterionEvidenceLocation(criterion) ? { trajectoryRef: criterionEvidenceLocation(criterion) } : {}),
       }])),
@@ -599,6 +599,13 @@ function criterionEvidenceLocation(criterion: ScopeCriterionResult): string | un
     }
   }
   return undefined;
+}
+
+// A Select-failed run counts as failing every quality criterion, so blocked criteria are "fail", not "skipped".
+function criterionResult(state: ScopeCriterionResult["state"]): "pass" | "fail" | "skipped" {
+  if (state === "passed") return "pass";
+  if (state === "failed" || state === "prerequisite-blocked") return "fail";
+  return "skipped";
 }
 
 function gateStatus(state: string): "pass" | "fail" | "na" | "skipped" {

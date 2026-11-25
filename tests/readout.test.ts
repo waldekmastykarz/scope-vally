@@ -36,7 +36,7 @@ function trial(
   trialProfile: ScopeReporterProfile,
   select: "passed" | "failed",
   inputTokens: number,
-  quality: "passed" | "failed" = "passed",
+  quality: "passed" | "failed" | "prerequisite-blocked" = "passed",
 ): ScopeReporterTrial {
   const scope = structuredClone(scopeFixture);
   scope.trajectoryId = `trajectory-${itemId}`;
@@ -135,6 +135,18 @@ describe("Scope readout", () => {
       trajectory: { os: "macOS", reasoningEffort: "high" },
     });
     expect(readout.runs[0].metadata).toHaveProperty("criterionEvidence.Uses the requested text format");
+  });
+
+  it("counts quality criteria blocked by Select as failed in readout runs", () => {
+    const bare = profile("bare", true);
+    const readout = buildReadout(manifest([
+      trial("bare-pass", bare, "passed", 1_000),
+      trial("bare-select-fail", bare, "failed", 1_000, "prerequisite-blocked"),
+    ])) as any;
+
+    const blocked = readout.runs.find((run: any) => run.id === "run-bare-select-fail");
+    expect(blocked.results.criteriaResults["Contains no unrelated output"].result).toBe("fail");
+    expect(readout.scorecard.profileResults[0].qualityScore).toBe(0.5);
   });
 
   it("reports defect averages and Select-qualified defect deltas", () => {

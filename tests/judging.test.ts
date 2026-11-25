@@ -7,6 +7,7 @@ vi.mock("@github/copilot-sdk", () => ({
   defineTool: (name: string, config: Record<string, unknown>) => ({ name, ...config }),
 }));
 
+import { approveAll } from "@github/copilot-sdk";
 import type { ScopeGraderConfig } from "../src/config.js";
 import type { ScopeJudgeSession } from "../src/judge-client.js";
 import { analyzeBehavior, evaluateCriterion, evaluateGate } from "../src/judging.js";
@@ -253,6 +254,14 @@ describe("prompted Run gate", () => {
       model: "judge",
     }));
     expect(disconnect).toHaveBeenCalledOnce();
+    const permissions = client.createSession.mock.calls[0]![0].onPermissionRequest;
+    vi.mocked(approveAll).mockReturnValue({ kind: "approve-once" });
+    expect(permissions({ kind: "shell" }, {})).toEqual({ kind: "approve-once" });
+    expect(permissions({ kind: "read" }, {})).toEqual({ kind: "approve-once" });
+    for (const kind of ["write", "url", "mcp", "memory"]) {
+      expect(permissions({ kind }, {})).toMatchObject({ kind: "reject" });
+    }
+    expect(approveAll).toHaveBeenCalledTimes(2);
   });
 
   it("reuses a persistent execution workspace created before Build", async () => {

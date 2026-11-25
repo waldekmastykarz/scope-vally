@@ -498,7 +498,7 @@ two high-severity dependency advisories, which were not automatically fixed.
 ### How a run is graded
 
 1. **Select.** Prerequisite criteria must pass for a run to qualify for comparison. When a run fails Select, Scope doesn't judge its quality criteria. They're recorded as `prerequisite-blocked`, shown as `fail` in the readout, and the run counts as failing them.
-1. **Build → Test → Run.** Each gate runs in a fresh workspace copy, and each one runs only if the previous gate passed. Test applies only when the agent generated tests. For `response` scenarios, all three gates are inapplicable.
+1. **Build → Test → Run.** Each gate runs in a fresh workspace copy, and each one runs only if the previous gate passed. Test applies only when the agent generated tests. For `response` scenarios, all three gates are inapplicable. When you set `gates.build.prompt` or `gates.run.prompt`, a judge session verifies that gate against your success criteria. It can run shell commands and read files, but it can't use file-editing or other tools, and it's told not to modify the project's source files.
 1. **Quality criteria.** Each criterion gets its own judge session, with up to three retries. Use `criteria_instructions` to share context across all criteria.
 1. **Behavior analysis.** Scope analyzes Vally's normalized trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`. If behavior analysis fails, the grade keeps its verdict and adds a `scope/behavior` sub-result with an error status. Vally reports it as a grading error, so the CLI exits with code `1`.
 

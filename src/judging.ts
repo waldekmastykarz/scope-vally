@@ -1,4 +1,4 @@
-import { approveAll, defineTool } from "@github/copilot-sdk";
+import { approveAll, defineTool, type PermissionHandler } from "@github/copilot-sdk";
 import { z } from "zod";
 import type { ScopeGraderConfig } from "./config.js";
 import type {
@@ -261,14 +261,14 @@ async function evaluatePromptedExecutionGate(
   });
   const session = await client.createSession({
     ...judgeSessionSettings(model, options),
-    onPermissionRequest: approveAll,
+    onPermissionRequest: executionGatePermissions,
     workingDirectory: workspace,
     tools: [submitVerdict],
   });
   try {
     await sendJudgePrompt(
       session,
-      `Evaluate this project's ${label} gate against the following success criteria. Inspect the project and execute only the safe commands necessary to verify the criteria. Changes made by earlier execution gates persist in this workspace, including restored dependencies and generated build artifacts. Return inapplicable only when the criteria explicitly allow it and that condition is established. Count compiler, linter, and runtime error diagnostics from the commands you run in defects.rawCount, grouping repeated diagnostic codes or messages in defects.rootCauses. Use zero and an empty array when there are none. Call ${toolName} exactly once.\n\n${label} success criteria:\n${prompt}`,
+      `Evaluate this project's ${label} gate against the following success criteria. Inspect the project and execute only the safe commands necessary to verify the criteria. Do not modify, create, or delete the project's source files, including through shell commands; you are verifying the agent's work, not fixing it. Generated build output and installed dependencies are expected. Changes made by earlier execution gates persist in this workspace, including restored dependencies and generated build artifacts. Return inapplicable only when the criteria explicitly allow it and that condition is established. Count compiler, linter, and runtime error diagnostics from the commands you run in defects.rawCount, grouping repeated diagnostic codes or messages in defects.rootCauses. Use zero and an empty array when there are none. Call ${toolName} exactly once.\n\n${label} success criteria:\n${prompt}`,
       EXECUTION_GATE_TIMEOUT_MS,
       options,
     );
@@ -285,6 +285,14 @@ async function evaluatePromptedExecutionGate(
     await session.disconnect();
   }
 }
+
+const EXECUTION_GATE_PERMISSIONS = new Set(["shell", "read", "custom-tool"]);
+
+/** Execution gates may run commands and read files, but not edit files or reach other tools. */
+export const executionGatePermissions: PermissionHandler = (request, invocation) =>
+  EXECUTION_GATE_PERMISSIONS.has(request.kind)
+    ? approveAll(request, invocation)
+    : { kind: "reject", feedback: "Execution gates may only run shell commands and read files." };
 
 export async function analyzeBehavior(
   client: ScopeJudgeClient,

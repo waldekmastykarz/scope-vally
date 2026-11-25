@@ -14,7 +14,7 @@ import type { ScopeResult } from "./contract.js";
 import { AtifTrajectoryReporter } from "./atif-reporter.js";
 import { GradeResultReporter } from "./grade-result-reporter.js";
 import { generateReadoutNarrative, READOUT_SYNTHESIS_POLICY_VERSION } from "./narrative.js";
-import { pricingPolicySha256 } from "./pricing.js";
+import { hasModelPricing, pricingPolicySha256 } from "./pricing.js";
 import {
   PRICING_POLICY_VERSION,
   READOUT_POLICY_VERSION,
@@ -28,6 +28,7 @@ import {
 } from "./reporter-contract.js";
 import { assertCompleteManifest, buildReadout, validateReadoutSchema } from "./readout.js";
 import { findFinalTrialDirectories } from "./trial-output.js";
+import { z } from "zod";
 
 const MANIFEST_NAME = "scope-readout.manifest.json";
 const READOUT_NAME = "readout.json";
@@ -45,10 +46,21 @@ export class ScopeExperimentReporter implements PlanReporter {
   private readonly duplicates = new Set<string>();
   private readonly started = new Set<string>();
 
-  constructor(private readonly options: ScopeReporterOptions = {}) {}
+  private options: ScopeReporterOptions;
+  private configurationError?: string;
+
+  /** Explicit options (from `SCOPE_*` environment variables) override `.vally.yaml` `metadata.scope`. */
+  constructor(private readonly explicitOptions: ScopeReporterOptions = {}) {
+    this.options = { ...explicitOptions };
+  }
 
   async onRunStart(context: PlanRunStartContext): Promise<void> {
     this.context = structuredClone(context);
+    try {
+      this.options = { ...optionsFromMetadata(context.metadata), ...this.explicitOptions };
+    } catch (error) {
+      this.configurationError = error instanceof Error ? error.message : String(error);
+    }
     await this.checkpoint();
   }
 
@@ -76,6 +88,13 @@ export class ScopeExperimentReporter implements PlanReporter {
     const manifest = this.createManifest(status);
     if (artifacts.sessionLogsDir) {
       await linkAtifTrajectories(manifest, artifacts.sessionLogsDir, outputDirectory);
+    }
+    if (this.configurationError) {
+      await mkdir(outputDirectory, { recursive: true });
+      manifest.finalization = { status: "failed", error: this.configurationError };
+      manifest.diagnostics.messages.push(this.configurationError);
+      await writeJsonAtomic(join(outputDirectory, MANIFEST_NAME), manifest);
+      return;
     }
     await finalizeScopeReadout(manifest, {
       outputDirectory,
@@ -159,6 +178,11 @@ export async function finalizeScopeReadout(
     : structuredClone(input);
   try {
     assertCompleteManifest(manifest);
+    for (const profile of manifest.profiles) {
+      if (hasModelPricing(profile.model)) continue;
+      const message = `No pricing for model ${profile.model}; cost for profile ${profile.id} is reported as unavailable`;
+      if (!manifest.diagnostics.messages.includes(message)) manifest.diagnostics.messages.push(message);
+    }
     const synthesisModel = options.judgeModel ?? "claude-opus-4.8";
     manifest.provenance.synthesis = {
       model: synthesisModel,
@@ -436,6 +460,28 @@ function portablePath(path: string, workspacePath?: string): string {
     if (!relativePath.startsWith("..") && !isAbsolute(relativePath)) return relativePath;
   }
   return `artifact:${path}`;
+}
+
+const scopeMetadataSchema = z.object({
+  readout_output: z.string().min(1).optional(),
+  target_profile: z.string().min(1).optional(),
+  baseline_variant: z.string().min(1).optional(),
+  readout_model: z.string().min(1).optional(),
+}).strict();
+
+function optionsFromMetadata(metadata: Record<string, unknown> | undefined): ScopeReporterOptions {
+  if (metadata?.scope === undefined) return {};
+  const parsed = scopeMetadataSchema.safeParse(metadata.scope);
+  if (!parsed.success) {
+    throw new Error(`Invalid .vally.yaml metadata.scope: ${z.prettifyError(parsed.error)}`);
+  }
+  const value = parsed.data;
+  return {
+    ...(value.readout_output ? { outputDirectory: resolve(value.readout_output) } : {}),
+    ...(value.target_profile ? { targetProfileId: value.target_profile } : {}),
+    ...(value.baseline_variant ? { baselineVariant: value.baseline_variant } : {}),
+    ...(value.readout_model ? { judgeModel: value.readout_model } : {}),
+  };
 }
 
 function optionsFromEnvironment(): ScopeReporterOptions {

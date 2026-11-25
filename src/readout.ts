@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
-import { calculateModelCost } from "./pricing.js";
+import { tryCalculateModelCost } from "./pricing.js";
 import type {
   ScopeReporterCriterion,
   ScopeReporterManifest,
@@ -229,7 +229,7 @@ function profileResult(
   }
   const allChecks = gateTotal + criterionTotal;
   const allTokens = trials.map(totalTokens);
-  const allCosts = trials.map(priceTrial);
+  const avgCost = pricedMean(trials);
   const allDefects = trials.map(defectCount);
   const comparable = trials.filter(selectPassed);
   const baselineComparable = baselineTrials?.filter(selectPassed);
@@ -246,8 +246,8 @@ function profileResult(
       ? relativeDelta(mean(comparable.map(defectCount)), mean(baselineComparable!.map(defectCount)))
       : null,
     tokens: Math.round(mean(allTokens) ?? 0),
-    avgCostUsd: mean(allCosts) ?? 0,
-    deltaCostUsd: baselineTrials ? delta(mean(comparable.map(priceTrial)), mean(baselineComparable!.map(priceTrial))) : null,
+    avgCostUsd: avgCost === null ? null : avgCost ?? 0,
+    deltaCostUsd: baselineTrials ? delta(pricedMean(comparable) ?? undefined, pricedMean(baselineComparable!) ?? undefined) : null,
     requests: round(mean(trials.map(toolCallCount)) ?? 0, 1),
     ...(trials[0]?.scope?.scenarioType === "code" ? {
       defects: round(mean(allDefects) ?? 0, 1),
@@ -547,8 +547,11 @@ function mergeText(values: string[]): string {
   return [...new Set(values.filter(Boolean))].join(" ");
 }
 
-function priceTrial(trial: ScopeReporterTrial): number {
-  return calculateModelCost(trial.profile.model, trial.usage);
+/** Mean USD cost, undefined for no trials, or null when any trial's model has no pricing. */
+function pricedMean(trials: ScopeReporterTrial[]): number | null | undefined {
+  const costs = trials.map((trial) => tryCalculateModelCost(trial.profile.model, trial.usage));
+  if (costs.some((cost) => cost === undefined)) return null;
+  return mean(costs as number[]);
 }
 
 function totalTokens(trial: ScopeReporterTrial): number {

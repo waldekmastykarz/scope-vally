@@ -27,6 +27,16 @@ const rates = parsePricing(pricingPolicy);
 
 export const pricingPolicySha256 = createHash("sha256").update(pricingPolicy).digest("hex");
 
+export function hasModelPricing(model: string): boolean {
+  const normalized = normalizeModel(model);
+  return rates.some((rate) => rate.model === normalized);
+}
+
+/** Returns undefined when the pricing policy has no rates for the model. */
+export function tryCalculateModelCost(model: string, usage: TokenUsage): number | undefined {
+  return hasModelPricing(model) ? calculateModelCost(model, usage) : undefined;
+}
+
 export function calculateModelCost(model: string, usage: TokenUsage): number {
   const normalized = normalizeModel(model);
   const candidates = rates.filter((rate) => rate.model === normalized);

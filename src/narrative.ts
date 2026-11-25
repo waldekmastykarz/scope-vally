@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createCopilotJudgeClient, type ScopeJudgeClientFactory } from "./judge-client.js";
 import { validatedHandler } from "./judging.js";
-import { calculateModelCost } from "./pricing.js";
+import { calculateModelCost, hasModelPricing } from "./pricing.js";
 import { findProfile, type ReadoutNarrative } from "./readout.js";
 import type { ScopeReporterManifest, ScopeReporterProfile } from "./reporter-contract.js";
 
@@ -82,7 +82,9 @@ export async function generateReadoutNarrative(
       totalRuns: trials.length,
       selectPassed: selectQualified.length,
       avgTokens: mean(trials.map((trial) => trial.usage.inputTokens + trial.usage.outputTokens)),
-      avgCostUsd: mean(trials.map((trial) => calculateModelCost(profile.model, trial.usage))),
+      avgCostUsd: hasModelPricing(profile.model)
+        ? mean(trials.map((trial) => calculateModelCost(profile.model, trial.usage)))
+        : null,
       gates: Object.fromEntries((["select", "build", "test", "run"] as const).map((name) => {
         const applicable = trials.filter((trial) => trial.scope?.gates[name].state !== "inapplicable");
         return [name, applicable.length === 0 ? "N/A" : {

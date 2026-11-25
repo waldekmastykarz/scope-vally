@@ -30,10 +30,10 @@ mkdir scope-first-eval
 cd scope-first-eval
 npm init -y
 
-npm install --save-dev @microsoft/vally-cli@0.20.0 scope-vally
+npm install --save-dev @microsoft/vally-cli@0.21.0 scope-vally
 ```
 
-Scope requires Vally 0.20.
+Scope supports Vally 0.20 and 0.21.
 
 #### 2. Authenticate
 
@@ -281,7 +281,7 @@ YAML
 npx --no-install vally experiment run experiment.yaml --dry-run
 ```
 
-The dry run resolves two trials: `bare` and `with-skill`. Paths are relative to their YAML files. Both plugin registrations use an explicit directory because Vally 0.20 cannot resolve Scope's import-only entry by package name.
+The dry run resolves two trials: `bare` and `with-skill`. Paths are relative to their YAML files. Both plugin registrations use an explicit directory because Vally cannot resolve Scope's import-only entry by package name.
 
 #### 5. Run and inspect the readout
 
@@ -500,7 +500,7 @@ two high-severity dependency advisories, which were not automatically fixed.
 1. **Select.** Prerequisite criteria must pass for a run to qualify for comparison. Runs that fail Select still get every other criterion judged, so you always get the complete record.
 1. **Build → Test → Run.** Each gate runs in a fresh workspace copy, and each one runs only if the previous gate passed. Test applies only when the agent generated tests. For `response` scenarios, all three gates are inapplicable.
 1. **Quality criteria.** Each criterion gets its own judge session, with up to three retries. Use `criteria_instructions` to share context across all criteria.
-1. **Behavior analysis.** Scope analyzes Vally's normalized trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`.
+1. **Behavior analysis.** Scope analyzes Vally's normalized trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`. If behavior analysis fails, the grade keeps its verdict and adds a `scope/behavior` sub-result with an error status. Vally reports it as a grading error, so the CLI exits with code `1`.
 
 ### Judge settings
 
@@ -517,14 +517,25 @@ A Scope grade runs several judge sessions and real Build, Test, and Run commands
 
 ### Experiment options
 
-| Variable | Purpose |
-| --- | --- |
-| `SCOPE_BASELINE_VARIANT` | Overrides the experiment's `baseline` variant as the profile to compare against |
-| `SCOPE_TARGET_PROFILE` | The profile to diagnose when an experiment has more than one non-baseline profile |
-| `SCOPE_READOUT_OUTPUT` | Persists collection checkpoints during the run |
-| `SCOPE_READOUT_MODEL` | Model used to synthesize findings and diagnosis |
+Set these in `.vally.yaml` under `metadata.scope`, or with an environment variable. An environment variable takes precedence. Scope resolves a relative `readout_output` from the directory where you run Vally.
 
-Profiles can use different models, so one experiment can also compare models. Each profile's cost is priced at that profile's model. The manifest records Vally's run ID and the experiment's name, baseline, and `vary` axes for provenance.
+```yaml
+metadata:
+  scope:
+    readout_output: results/scope
+    readout_model: gpt-5.6-terra
+```
+
+| `metadata.scope` key | Variable | Purpose |
+| --- | --- | --- |
+| `baseline_variant` | `SCOPE_BASELINE_VARIANT` | Overrides the experiment's `baseline` variant as the profile to compare against |
+| `target_profile` | `SCOPE_TARGET_PROFILE` | The profile to diagnose when an experiment has more than one non-baseline profile |
+| `readout_output` | `SCOPE_READOUT_OUTPUT` | Persists collection checkpoints during the run |
+| `readout_model` | `SCOPE_READOUT_MODEL` | Model used to synthesize findings and diagnosis |
+
+An unknown or invalid `metadata.scope` key fails finalization, and the manifest records the reason.
+
+Profiles can use different models, so one experiment can also compare models. Each profile's cost is priced at that profile's model. If [pricing.md](../references/pricing.md) has no rates for a model, that profile's `avgCostUsd` and any cost delta involving it are `null`, and the manifest's `diagnostics.messages` names the model. The manifest records Vally's run ID and the experiment's name, baseline, and `vary` axes for provenance.
 
 To regenerate a readout from saved results without rerunning the agent or grader:
 

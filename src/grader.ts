@@ -153,6 +153,7 @@ export class ScopeGrader implements Grader {
     const criteria: ScopeCriterionResult[] = [];
     let behaviorObservations: ScopeResult["behaviorObservations"] = [];
     let rootCauses: ScopeResult["rootCauses"] = [];
+    let behaviorError: string | undefined;
     const stimulusPrompt = resolveStimulusPrompt(input);
     const client = this.dependencies.clientFactory();
     const judgeOptions: ScopeJudgeOptions = {
@@ -259,9 +260,10 @@ export class ScopeGrader implements Grader {
           rootCauses = behavior.rootCauses;
         } catch (error) {
           if (input.signal?.aborted) throw error;
+          behaviorError = `Behavior analysis failed: ${error instanceof Error ? error.message : String(error)}`;
           errors.push({
             stage: "judge",
-            message: `Behavior analysis failed: ${error instanceof Error ? error.message : String(error)}`,
+            message: behaviorError,
             affectsVerdict: false,
           });
         }
@@ -316,7 +318,11 @@ export class ScopeGrader implements Grader {
       score: projection.score,
       label: hasVerdictErrors ? "error" : projection.passed ? "correct" : "incorrect",
       evidence: summarize(scope),
-      details: [...Object.values(gates).map(gateDetail), ...criteria.map(criterionDetail)],
+      details: [
+        ...Object.values(gates).map(gateDetail),
+        ...criteria.map(criterionDetail),
+        ...(behaviorError ? [behaviorErrorDetail(behaviorError)] : []),
+      ],
       metadata: { scope },
     };
   }
@@ -450,6 +456,19 @@ function gateDetail(gate: ScopeGateResult): GraderResult {
     label: gate.state,
     evidence: gate.reason,
     metadata: { scopeGate: gate },
+  };
+}
+
+// Advisory: Vally reports a nested error without changing the top-level verdict.
+function behaviorErrorDetail(message: string): GraderResult {
+  return {
+    name: "scope/behavior",
+    status: "error",
+    kind: "llm",
+    passed: false,
+    score: 0,
+    label: "error",
+    evidence: message,
   };
 }
 

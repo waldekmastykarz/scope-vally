@@ -201,7 +201,7 @@ run_cost_usd = uncached_input / 1e6 * input_rate
 
 Rules:
 - **Model rates:** look up the profile's `model` in `pricing.md`. For tiered models (a **Long context** tier), pick the tier by comparing the run's input token count against the listed threshold, exactly as the calculate-model-cost skill specifies. Claude models are not tiered.
-- **If the model is missing from `pricing.md`,** the table may be stale — refresh it per that skill's "Keeping Pricing Current" before computing. Do not guess rates.
+- **If the model is missing from `pricing.md`,** the table may be stale — refresh it per that skill's "Keeping Pricing Current". Do not guess rates. Until it is refreshed, report that profile's `avgCostUsd` as `null`, and `deltaCostUsd` as `null` for any comparison that involves it.
 - **Averages:** `profileResult.avgCostUsd = mean(run_cost_usd over all runs)`.
 - **Delta:** `deltaCostUsd = extension.avgCostUsd - baseline.avgCostUsd`, computed over **Select-passing runs only** (same rule as `deltaTokens` / `deltaDefects`), null for the baseline.
 - Keep `profileResult.tokens` / `deltaTokens` as diagnostic context; the headline cost is `avgCostUsd`.

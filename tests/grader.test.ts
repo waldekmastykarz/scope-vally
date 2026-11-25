@@ -212,6 +212,10 @@ describe("ScopeGrader", () => {
       affectsVerdict: false,
       message: "Behavior analysis failed: behavior unavailable",
     });
+    expect(result.details?.find((detail) => detail.name === "scope/behavior")).toMatchObject({
+      status: "error",
+      evidence: "Behavior analysis failed: behavior unavailable",
+    });
   });
 
   it("stops its per-grade judge client after successful evaluation", async () => {

@@ -231,13 +231,72 @@ describe("ScopeExperimentReporter", () => {
     await reporter.onRunStart({ totalItems: 1, evals: [], workers: 1 } as never);
     await reporter.onTrialResult({ item: bare, result: result("item-bare") });
     const manifest = reporter.createManifest("completed");
-    manifest.trials[0]!.profile.model = "unpriced-model";
+    manifest.trials[0]!.runId = 42 as never;
     await writeFile(join(testRoot, "readout.json"), "stale", "utf8");
 
     const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
-    expect(finalized).toMatchObject({ status: "failed", error: "No current pricing policy for model: unpriced-model" });
+    expect(finalized).toMatchObject({ status: "failed" });
+    expect(finalized.error).toMatch(/^Readout schema validation failed/);
     const persisted = JSON.parse(await readFile(finalized.manifestPath, "utf8"));
     expect(persisted.finalization.status).toBe("failed");
+    await expect(readFile(join(testRoot, "readout.json"), "utf8")).rejects.toThrow();
+  });
+
+  it("reports cost as unavailable instead of failing for a model without pricing", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    await reporter.onTrialResult({ item: item("item-learn", "learn", ["learn"]), result: result("item-learn") });
+    const manifest = reporter.createManifest("completed");
+    const learn = manifest.trials.find((trial) => trial.variant === "learn")!;
+    learn.profile.model = "unpriced-model";
+    manifest.profiles = manifest.profiles.map((profile) => profile.id === learn.profile.id ? learn.profile : profile);
+
+    const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
+
+    expect(finalized.status).toBe("succeeded");
+    const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
+    const results = readout.scorecard.profileResults;
+    expect(results.find((row: any) => row.profileId === learn.profile.id)).toMatchObject({ avgCostUsd: null, deltaCostUsd: null });
+    expect(results.find((row: any) => row.profileId !== learn.profile.id).avgCostUsd).toBeGreaterThan(0);
+    const persisted = JSON.parse(await readFile(finalized.manifestPath, "utf8"));
+    expect(persisted.diagnostics.messages).toContain(
+      `No pricing for model unpriced-model; cost for profile ${learn.profile.id} is reported as unavailable`,
+    );
+  });
+
+  it("reads reporter options from .vally.yaml metadata, with explicit options taking precedence", async () => {
+    const reporter = new ScopeExperimentReporter({ judgeModel: "env-model" });
+    const metadataDirectory = join(testRoot, "from-metadata");
+    await reporter.onRunStart({
+      totalItems: 1,
+      evals: [],
+      workers: 1,
+      experiment: { name: "skills", baseline: "bare", vary: [] },
+      metadata: { scope: { readout_output: metadataDirectory, baseline_variant: "learn", readout_model: "metadata-model" } },
+    } as never);
+    await reporter.onTrialResult({ item: item("item-learn", "learn"), result: result("item-learn") });
+
+    expect(reporter.createManifest().trials[0]?.profile.isBaseline).toBe(true);
+    await reporter.onRunComplete({ evals: [], passed: true, hadExecutionErrors: false }, {}, "completed");
+    const manifest = JSON.parse(await readFile(join(metadataDirectory, "scope-readout.manifest.json"), "utf8"));
+    expect(manifest.provenance.synthesis.model).toBe("env-model");
+  });
+
+  it("fails finalization with the reason when metadata.scope is invalid", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot });
+    await reporter.onRunStart({
+      totalItems: 1,
+      evals: [],
+      workers: 1,
+      metadata: { scope: { readout_ouput: "typo" } },
+    } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    await reporter.onRunComplete({ evals: [], passed: true, hadExecutionErrors: false }, {}, "completed");
+
+    const manifest = JSON.parse(await readFile(join(testRoot, "scope-readout.manifest.json"), "utf8"));
+    expect(manifest.finalization.status).toBe("failed");
+    expect(manifest.finalization.error).toMatch(/^Invalid \.vally\.yaml metadata\.scope:.*readout_ouput/s);
     await expect(readFile(join(testRoot, "readout.json"), "utf8")).rejects.toThrow();
   });
 

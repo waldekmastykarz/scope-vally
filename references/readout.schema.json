@@ -223,13 +223,13 @@
           "description": "Average token count per run (raw). Diagnostic; the headline cost figure is avgCostUsd."
         },
         "avgCostUsd": {
-          "type": "number",
+          "type": ["number", "null"],
           "minimum": 0,
-          "description": "Average cost per run in USD, priced from per-turn token usage at the model's GitHub Copilot rates. Headline cost figure."
+          "description": "Average cost per run in USD, priced from per-turn token usage at the model's GitHub Copilot rates. Headline cost figure. Null when the pricing policy has no rates for the profile's model."
         },
         "deltaCostUsd": {
           "type": ["number", "null"],
-          "description": "avgCostUsd(profile) - avgCostUsd(baseline), in USD. Null for baseline."
+          "description": "avgCostUsd(profile) - avgCostUsd(baseline), in USD. Null for baseline or when either profile's cost is unavailable."
         },
         "requests": {
           "type": "number",

@@ -68,8 +68,16 @@ export interface ScopeJudgeClient {
 
 export type ScopeJudgeClientFactory = () => ScopeJudgeClient;
 
+/**
+ * The environment for judge clients without `COPILOT_PROVIDER_*` variables. As with Vally's judges,
+ * only an explicit `judge_provider` may change the judge endpoint, never ambient variables.
+ */
+export function judgeEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !key.toUpperCase().startsWith("COPILOT_PROVIDER_")));
+}
+
 export const createCopilotJudgeClient: ScopeJudgeClientFactory = () =>
-  new CopilotClient() as unknown as ScopeJudgeClient;
+  new CopilotClient({ env: judgeEnvironment() }) as unknown as ScopeJudgeClient;
 
 export async function withJudgeClient<T>(
   factory: ScopeJudgeClientFactory,

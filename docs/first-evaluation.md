@@ -513,6 +513,7 @@ Scope's judges honor Vally's judge settings:
 | `defaults.judge_timeout` | Timeout for each judge turn. When unset, Scope uses its own limits: 5 minutes per criterion and prompted gate, and 10 minutes for behavior analysis |
 | `scoring.timeout` | Total grading budget per stimulus. When it expires, Scope stops its judge sessions and gate commands and reports the grade as an error |
 
+| `defaults.judge_provider` | Bring-your-own-key provider for every Scope judge session in the grader, resolved the same way as for Vally's own judges. If its credential variable isn't set, the grade fails with an infrastructure error. Readout synthesis doesn't use it. As with Vally's judges, ambient `COPILOT_PROVIDER_*` variables never change a Scope judge's endpoint |
 | `defaults.judge_provider` | Bring-your-own-key provider for every Scope judge session in the grader, resolved the same way as for Vally's own judges. If its credential variable isn't set, the grade fails with an infrastructure error. Readout synthesis doesn't use it |
 A Scope grade runs several judge sessions and real Build, Test, and Run commands, so if you set `scoring.timeout`, allow enough time for all of them.
 

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { judgeEnvironment } from "../src/judge-client.js";
 import { resolveJudgeProvider } from "../src/provider.js";
 
 afterEach(() => {
@@ -30,5 +31,16 @@ describe("judge provider", () => {
       baseUrl: "https://judge.example.test/v1",
       apiKeyEnv: "SCOPE_TEST_MISSING_JUDGE_KEY",
     })).rejects.toThrow(/SCOPE_TEST_MISSING_JUDGE_KEY/);
+  });
+});
+
+describe("judge environment", () => {
+  it("removes ambient COPILOT_PROVIDER_* variables regardless of case", () => {
+    expect(judgeEnvironment({
+      COPILOT_PROVIDER_BASE_URL: "https://ambient.example.test",
+      Copilot_Provider_Api_Key: "ambient-key",
+      GITHUB_TOKEN: "token",
+      PATH: "/bin",
+    })).toEqual({ GITHUB_TOKEN: "token", PATH: "/bin" });
   });
 });

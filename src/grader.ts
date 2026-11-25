@@ -16,7 +16,9 @@ import {
   type ScopeJudgeClient,
   type ScopeJudgeClientFactory,
   type ScopeJudgeOptions,
+  withErrorRedaction,
 } from "./judge-client.js";
+import { resolveJudgeProvider, type ResolvedJudgeProvider } from "./provider.js";
 import { analyzeBehavior, evaluateCriterion, evaluateGate, judgeErrorEvidence } from "./judging.js";
 import { projectScopeResult } from "./projection.js";
 import { IsolatedWorkspaceFactory } from "./workspace.js";
@@ -28,6 +30,7 @@ export interface ScopeGraderDependencies {
   evaluateCriterion: typeof evaluateCriterion;
   evaluateGate: typeof evaluateGate;
   analyzeBehavior: typeof analyzeBehavior;
+  resolveJudgeProvider: typeof resolveJudgeProvider;
 }
 
 const DEFAULT_DEPENDENCIES: ScopeGraderDependencies = {
@@ -37,6 +40,7 @@ const DEFAULT_DEPENDENCIES: ScopeGraderDependencies = {
   evaluateCriterion,
   evaluateGate,
   analyzeBehavior,
+  resolveJudgeProvider,
 };
 
 function selectBlockedGate(
@@ -112,6 +116,20 @@ export class ScopeGrader implements Grader {
       );
     }
 
+    let judgeProvider: ResolvedJudgeProvider | undefined;
+    if (config.provider) {
+      try {
+        judgeProvider = await this.dependencies.resolveJudgeProvider(config.provider);
+      } catch (error) {
+        return this.fatalError(
+          `Could not resolve the judge provider: ${error instanceof Error ? error.message : String(error)}`,
+          "infrastructure",
+          config.scenario_type,
+          input.trajectory.id,
+        );
+      }
+    }
+
     const judgeRoot = input.trajectory.artifactDir ?? join(
       dirname(input.trajectory.workDir),
       `.scope-${input.trajectory.id}`,
@@ -155,9 +173,11 @@ export class ScopeGrader implements Grader {
     let rootCauses: ScopeResult["rootCauses"] = [];
     let behaviorError: string | undefined;
     const stimulusPrompt = resolveStimulusPrompt(input);
-    const client = this.dependencies.clientFactory();
+    const baseClient = this.dependencies.clientFactory();
+    const client = judgeProvider ? withErrorRedaction(baseClient, judgeProvider.redact) : baseClient;
     const judgeOptions: ScopeJudgeOptions = {
       ...(config.reasoning_effort ? { reasoningEffort: config.reasoning_effort } : {}),
+      ...(judgeProvider ? { provider: judgeProvider.provider } : {}),
       ...(input.judgeTimeoutMs !== undefined ? { turnTimeoutMs: input.judgeTimeoutMs } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     };

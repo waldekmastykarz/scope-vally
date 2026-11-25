@@ -218,6 +218,49 @@ describe("ScopeGrader", () => {
     });
   });
 
+  it("passes Vally's judge provider to judge sessions and redacts its credentials from errors", async () => {
+    const resolveJudgeProvider = vi.fn().mockResolvedValue({
+      provider: { baseUrl: "https://judge.example.test", apiKey: "secret-key" },
+      redact: (error: Error) => {
+        error.message = error.message.replace("secret-key", "[REDACTED]");
+      },
+    });
+    const evaluateCriterion = vi.fn(async (client: any) => {
+      await client.createSession({});
+      throw new Error("unreachable");
+    });
+    const { base, client } = dependencies({
+      resolveJudgeProvider: resolveJudgeProvider as never,
+      evaluateCriterion: evaluateCriterion as never,
+    });
+    client.createSession.mockRejectedValue(new Error("401 for secret-key"));
+    const spec = { baseUrl: "https://judge.example.test", apiKeyEnv: "KEY" };
+
+    const result = await new ScopeGrader(base).grade(input({ ...config(prerequisites), provider: spec }));
+    const scope = result.metadata?.scope as any;
+
+    expect(resolveJudgeProvider).toHaveBeenCalledWith(spec);
+    expect(evaluateCriterion.mock.calls[0]?.at(-1)).toMatchObject({
+      provider: { baseUrl: "https://judge.example.test", apiKey: "secret-key" },
+    });
+    expect(scope.criteria[0].reason).toBe("401 for [REDACTED]");
+  });
+
+  it("reports an unresolvable judge provider as an infrastructure error", async () => {
+    const { base } = dependencies({
+      resolveJudgeProvider: vi.fn().mockRejectedValue(new Error("KEY is not set")) as never,
+    });
+
+    const result = await new ScopeGrader(base).grade(input({ ...config(prerequisites), provider: { baseUrl: "x" } }));
+
+    expect(result.status).toBe("error");
+    expect((result.metadata?.scope as any).errors[0]).toEqual({
+      stage: "infrastructure",
+      message: "Could not resolve the judge provider: KEY is not set",
+    });
+    expect(base.evaluateCriterion).not.toHaveBeenCalled();
+  });
+
   it("stops its per-grade judge client after successful evaluation", async () => {
     const { base, client } = dependencies();
     await new ScopeGrader(base).grade(input(config(prerequisites)));

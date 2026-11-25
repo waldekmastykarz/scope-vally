@@ -19,12 +19,15 @@ export interface ScopeJudgeOptions {
   turnTimeoutMs?: number;
   /** Aborted when the stimulus's `scoring.timeout` budget expires. */
   signal?: AbortSignal;
+  /** Copilot SDK provider resolved from Vally's `defaults.judge_provider` (BYOK). */
+  provider?: Record<string, unknown>;
 }
 
 export function judgeSessionSettings(model: string, options: ScopeJudgeOptions = {}): Record<string, unknown> {
   return {
     model,
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+    ...(options.provider ? { provider: options.provider } : {}),
   };
 }
 
@@ -79,4 +82,28 @@ export async function withJudgeClient<T>(
   } finally {
     await client.stop();
   }
+}
+
+/** Wraps a judge client so errors from sessions it creates pass through `redact` before propagating. */
+export function withErrorRedaction(client: ScopeJudgeClient, redact: (error: unknown) => void): ScopeJudgeClient {
+  const guard = async <T>(operation: () => Promise<T>): Promise<T> => {
+    try {
+      return await operation();
+    } catch (error) {
+      redact(error);
+      throw error;
+    }
+  };
+  return {
+    start: () => guard(() => client.start()),
+    stop: () => guard(() => client.stop()),
+    createSession: (config) => guard(async () => {
+      const session = await client.createSession(config);
+      return {
+        sendAndWait: (request, timeout) => guard(() => session.sendAndWait(request, timeout)),
+        ...(session.abort ? { abort: () => guard(() => session.abort!()) } : {}),
+        disconnect: () => guard(() => session.disconnect()),
+      };
+    }),
+  };
 }

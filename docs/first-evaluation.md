@@ -170,7 +170,7 @@ npm --prefix starter run build
 npm --prefix starter start
 ```
 
-The demo prints `{ ok: true }`. The starter's tests intentionally fail; the suite has a five-second timeout so broken request handling cannot hang it indefinitely.
+The demo prints `{ ok: true }`. The starter's tests intentionally fail. Each test has a five-second timeout, so failures are reported within seconds, but with the starter client `npm test` can take about five minutes to exit: the unanswered request keeps the process alive until Node's default fetch timeout. You don't need to run the starter's tests.
 
 #### 4. Create the skill, plugin registration, eval, and experiment
 
@@ -425,7 +425,9 @@ for (const phase of ["flawed", "corrected"]) {
       phase, variant: profile.name, quality: result.qualityScore,
       agentCostUsd: result.avgCostUsd,
       costVsBarePct: Number(((result.avgCostUsd / baseline.avgCostUsd - 1) * 100).toFixed(1)),
-      tokens: result.tokens, agentSeconds: Number((trial.durationMs / 1000).toFixed(1)),
+      tokens: result.tokens,
+      agentSeconds: Number(((Date.parse(trial.trajectoryMetadata.completedAt) -
+        Date.parse(trial.trajectoryMetadata.startedAt)) / 1000).toFixed(1)),
     });
   }
 }

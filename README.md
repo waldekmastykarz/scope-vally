@@ -8,7 +8,7 @@ Scope is a [Vally](https://microsoft.github.io/vally/) plugin that compares runs
 
 ## Add Scope to an existing Vally eval
 
-Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with access to `gpt-5.6-terra`. Agent runs, judges, and synthesis use billable model requests.
+Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with access to `gpt-6.1-terra`. Agent runs, judges, and synthesis use billable model requests.
 
 1. Install in your initialized eval project:
 
@@ -28,7 +28,7 @@ Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with ac
 
    The explicit directory works around Vally's resolution of Scope's import-only package entry.
 
-3. Set `defaults.judge_model: gpt-5.6-terra` in your eval and add a grader under the stimulus's `graders`:
+3. Set `defaults.judge_model: gpt-6.1-terra` in your eval and add a grader under the stimulus's `graders`:
 
    ```yaml
    - type: scope
@@ -48,7 +48,7 @@ Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with ac
 4. In your experiment, name the bare variant as `baseline` and vary only the extension. Then run:
 
    ```sh
-   export SCOPE_READOUT_MODEL=gpt-5.6-terra
+   export SCOPE_READOUT_MODEL=gpt-6.1-terra
    export SCOPE_READOUT_OUTPUT="$PWD/results/scope"
    npx --no-install vally experiment run experiment.yaml
    ```

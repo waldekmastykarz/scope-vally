@@ -4,7 +4,7 @@
 
 This teaching example starts with an **intentionally flawed** HTTP client skill: it recommends indiscriminate retries and an oversized verification workflow. Measure it against a bare agent, inspect Scope's diagnosis, then correct the skill and remeasure. Do not use the initial skill as production guidance.
 
-Both variants use the same task, starter, tests, and `gpt-5.6-terra` model; only the skill differs. Select checks use of built-in `fetch`, not retry success or skill invocation, so the baseline can qualify. One trial per variant demonstrates the pipeline, not statistical significance.
+Both variants use the same task, starter, tests, and `gpt-6.1-terra` model; only the skill differs. Select checks use of built-in `fetch`, not retry success or skill invocation, so the baseline can qualify. One trial per variant demonstrates the pipeline, not statistical significance.
 
 The hypothesis is that bad advice reduces quality or adds task cost even if the agent repairs it. Results are not guaranteed: the agent can reject the advice, and ties must be reported. The earlier, resilience-focused sample tied on quality; this revision deliberately tests a different skill, not a more favorable subset of those runs.
 
@@ -23,7 +23,7 @@ expand the run budget or claim that a completed readout validates the hypothesis
 
 #### 1. Create an eval project
 
-Requires **Node.js >=22.14**, Git, and an active Copilot subscription with **`gpt-5.6-terra`** access. The app uses local HTTP fixtures; agents, judges, and readout synthesis use billable Copilot requests.
+Requires **Node.js >=22.14**, Git, and an active Copilot subscription with **`gpt-6.1-terra`** access. The app uses local HTTP fixtures; agents, judges, and readout synthesis use billable Copilot requests.
 
 ```sh
 mkdir scope-first-eval
@@ -47,7 +47,7 @@ Let Vally reuse your Copilot login and set the readout model:
 
 ```sh
 export EVALUATE_USE_HOST_COPILOT_HOME=1
-export SCOPE_READOUT_MODEL=gpt-5.6-terra
+export SCOPE_READOUT_MODEL=gpt-6.1-terra
 ```
 
 Reusing the host login also reuses its Copilot configuration; avoid unrelated customizations in a controlled comparison. For isolated automation, set `COPILOT_GITHUB_TOKEN` to a fine-grained token with **Copilot Requests** permission instead, and leave `EVALUATE_USE_HOST_COPILOT_HOME` unset. Scope's judges also require Copilot authentication, independently of any custom Vally executor provider.
@@ -214,8 +214,8 @@ name: resilient-fetch
 type: capability
 defaults:
   executor: copilot-sdk
-  model: gpt-5.6-terra
-  judge_model: gpt-5.6-terra
+  model: gpt-6.1-terra
+  judge_model: gpt-6.1-terra
   timeout: 8m
   judge_timeout: 5m
   runs: 1
@@ -526,7 +526,7 @@ Set these in `.vally.yaml` under `metadata.scope`, or with an environment variab
 metadata:
   scope:
     readout_output: results/scope
-    readout_model: gpt-5.6-terra
+    readout_model: gpt-6.1-terra
 ```
 
 | `metadata.scope` key | Variable | Purpose |
@@ -548,7 +548,7 @@ import { finalizeScopeReadoutFromJsonl } from "scope-vally";
 const result = await finalizeScopeReadoutFromJsonl(
   ".evals/results.jsonl",
   ".evals/scope-readout.manifest.json",
-  { outputDirectory: ".evals", targetProfileId: "<profile-id>", judgeModel: "gpt-5.6-terra" },
+  { outputDirectory: ".evals", targetProfileId: "<profile-id>", judgeModel: "gpt-6.1-terra" },
 );
 if (result.status === "failed") throw new Error(result.error);
 ```

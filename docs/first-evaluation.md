@@ -204,9 +204,9 @@ MD
 cat > .vally.yaml <<'YAML'
 plugins:
   grader:
-    - "./node_modules/scope-vally"
+    - "scope-vally"
   reporter:
-    - "./node_modules/scope-vally"
+    - "scope-vally"
 YAML
 
 cat > eval.yaml <<'YAML'
@@ -281,7 +281,7 @@ YAML
 npx --no-install vally experiment run experiment.yaml --dry-run
 ```
 
-The dry run resolves two trials: `bare` and `with-skill`. Paths are relative to their YAML files. Both plugin registrations use an explicit directory because Vally cannot resolve Scope's import-only entry by package name.
+The dry run resolves two trials: `bare` and `with-skill`. Paths are relative to their YAML files.
 
 #### 5. Run and inspect the readout
 

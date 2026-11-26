@@ -21,12 +21,10 @@ Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with ac
    ```yaml
    plugins:
      grader:
-       - "./node_modules/scope-vally"
+       - "scope-vally"
      reporter:
-       - "./node_modules/scope-vally"
+       - "scope-vally"
    ```
-
-   The explicit directory works around Vally's resolution of Scope's import-only package entry.
 
 3. Set `defaults.judge_model: gpt-6.1-terra` in your eval and add a grader under the stimulus's `graders`:
 

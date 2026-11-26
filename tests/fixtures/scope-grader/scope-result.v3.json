@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "2.0",
+  "schemaVersion": "3.0",
   "scenarioType": "code",
   "trajectoryId": "fixture-trajectory",
   "gates": {
@@ -14,7 +14,7 @@
       "classification": "prerequisite",
       "state": "passed",
       "reason": "answer.txt is plain text and contains ready",
-      "evidence": [{ "kind": "workspace", "path": "answer.txt" }]
+      "evidence": [{ "kind": "judge", "path": "answer.txt", "stepId": 2, "description": "answer.txt contains ready" }]
     }
   ],
   "eligibleForComparison": true,
@@ -25,8 +25,7 @@
       "extensionPointSurface": "BaseModelKnowledge",
       "sourceArtifact": "trajectory.json",
       "evidence": "The agent created the requested file.",
-      "trajectoryId": "fixture-trajectory",
-      "eventIndex": 1
+      "stepId": 2
     }
   ],
   "rootCauses": [],
@@ -41,9 +40,9 @@
     "requests": 1,
     "promptTokens": 10,
     "completionTokens": 4,
-    "cachedTokens": 0,
-    "trajectories": [{ "trajectoryId": "fixture-trajectory", "eventIndexes": [0, 1] }]
+    "cachedTokens": 0
   },
+  "judgeUsage": { "calls": 2, "inputTokens": 3000, "outputTokens": 200 },
   "artifacts": [
     { "kind": "trajectory", "path": "scope/evidence/trajectory.json", "trajectoryId": "fixture-trajectory" },
     { "kind": "diff", "path": "scope/evidence/workspace.patch", "trajectoryId": "fixture-trajectory" }

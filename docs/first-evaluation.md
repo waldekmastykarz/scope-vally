@@ -499,8 +499,10 @@ two high-severity dependency advisories, which were not automatically fixed.
 
 1. **Select.** Prerequisite criteria must pass for a run to qualify for comparison. When a run fails Select, Scope doesn't judge its quality criteria. They're recorded as `prerequisite-blocked`, shown as `fail` in the readout, and the run counts as failing them.
 1. **Build → Test → Run.** Each gate runs in a fresh workspace copy, and each one runs only if the previous gate passed. Test applies only when the agent generated tests. For `response` scenarios, all three gates are inapplicable. When you set `gates.build.prompt` or `gates.run.prompt`, a judge session verifies that gate against your success criteria. It can run shell commands and read files, but it can't use file-editing or other tools, and it's told not to modify the project's source files.
-1. **Quality criteria.** Each criterion gets its own judge session, with up to three retries. Use `criteria_instructions` to share context across all criteria.
-1. **Behavior analysis.** Scope analyzes Vally's normalized trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`. If behavior analysis fails, the grade keeps its verdict and adds a `scope/behavior` sub-result with an error status. Vally reports it as a grading error, so the CLI exits with code `1`.
+1. **Quality criteria.** Each criterion gets its own judge session, with up to three attempts. Use `criteria_instructions` to share context across all criteria.
+1. **Behavior analysis.** Scope analyzes the trial's ATIF trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`. If behavior analysis fails, the grade keeps its verdict and adds a `scope/behavior` sub-result with an error status. Vally reports it as a grading error, so the CLI exits with code `1`.
+
+Criterion judges (prerequisite and quality) and behavior analysis run on Vally's read-only judge client: they can only read evidence files, with no shell, write, or network access. Criterion judges read the trial's ATIF trajectory, which includes the agent's final response and its subagents, the workspace diff, and every file in the final workspace through an index of those files. Behavior analysis reads the trajectory, the diff, and the run's gate and criterion results. Every finding cites a workspace file, an ATIF step, or both, and a citation that doesn't resolve is rejected so the judge corrects it. Judges get Vally's maximum read budget; a criterion judge that exhausts it is recorded as an error without another attempt. The grade's `judgeUsage` records these judges' token use; prompted gates aren't included.
 
 ### Judge settings
 
@@ -511,10 +513,9 @@ Scope's judges honor Vally's judge settings:
 | `defaults.judge_model` | Model for every Scope judge session unless the grader sets `model` |
 | `defaults.judge_reasoning_effort` | Reasoning effort for Scope judge sessions that use `judge_model`. Set `reasoning_effort` in the grader config to choose it per grader. Accepts any level the model supports, such as `none`, `minimal`, or `max` |
 | `defaults.judge_timeout` | Timeout for each judge turn. When unset, Scope uses its own limits: 5 minutes per criterion and prompted gate, and 10 minutes for behavior analysis |
+| `defaults.judge_provider` | Bring-your-own-key provider for every Scope judge session in the grader, resolved the same way as for Vally's own judges. If its credential variable isn't set, the grade fails with an infrastructure error. Readout synthesis doesn't use it. As with Vally's judges, ambient `COPILOT_PROVIDER_*` variables never change a Scope judge's endpoint |
 | `scoring.timeout` | Total grading budget per stimulus. When it expires, Scope stops its judge sessions and gate commands and reports the grade as an error |
 
-| `defaults.judge_provider` | Bring-your-own-key provider for every Scope judge session in the grader, resolved the same way as for Vally's own judges. If its credential variable isn't set, the grade fails with an infrastructure error. Readout synthesis doesn't use it. As with Vally's judges, ambient `COPILOT_PROVIDER_*` variables never change a Scope judge's endpoint |
-| `defaults.judge_provider` | Bring-your-own-key provider for every Scope judge session in the grader, resolved the same way as for Vally's own judges. If its credential variable isn't set, the grade fails with an infrastructure error. Readout synthesis doesn't use it |
 A Scope grade runs several judge sessions and real Build, Test, and Run commands, so if you set `scoring.timeout`, allow enough time for all of them.
 
 ### Experiment options

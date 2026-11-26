@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { atifSha256, toAtif } from "../src/atif.js";
 import type { ScopeResult } from "../src/contract.js";
 import { generateReadoutNarrative } from "../src/narrative.js";
 
@@ -31,7 +32,7 @@ import {
 
 const testRoot = join(process.cwd(), ".test-work", "scope-reporter");
 const scopeFixture = JSON.parse(await readFile(
-  new URL("./fixtures/scope-grader/scope-result.v2.json", import.meta.url),
+  new URL("./fixtures/scope-grader/scope-result.v3.json", import.meta.url),
   "utf8",
 )) as ScopeResult;
 
@@ -82,7 +83,10 @@ function result(id: string) {
     grade: { metadata: { scope: structuredClone(scopeFixture) } },
     trajectory: {
       id: `trajectory-${id}`,
-      metadata: {},
+      stimulus: { name: "scope-fixture", prompt: "Create answer.txt" },
+      workDir: "/workspace",
+      output: "done",
+      metadata: { model: "claude-sonnet-5", executor: "copilot-sdk", sessionID: `session-${id}` },
       metrics: {
         tokenUsage: {
           inputTokens: 1_000,
@@ -92,7 +96,7 @@ function result(id: string) {
           callCount: 1,
         },
       },
-      events: [{ type: "tool_call", data: { toolName: "write" } }],
+      events: [{ type: "tool_call", data: { toolName: "write", toolCallId: "call-1", arguments: {} } }],
     },
   } as never;
 }
@@ -126,7 +130,8 @@ describe("ScopeExperimentReporter", () => {
     expect(manifest.finalization.status).toBe("succeeded");
     expect(manifest.provenance.synthesis).toEqual({ model: "claude-opus-4.8", policy: "test-policy" });
     expect(manifest.trials.map((trial: any) => trial.itemId)).toEqual(["item-bare", "item-learn"]);
-    expect(manifest.trials[1].trajectoryEvents).toHaveLength(1);
+    expect(manifest.trials[1].atif.steps.some((step: any) => step.tool_calls?.length === 1)).toBe(true);
+    expect(manifest.diagnostics.messages).toEqual([]);
     expect(manifest.trials[1].profile.environment).toEqual({ skills: ["learn"] });
     expect(manifest.trials[1].graderConfig).toHaveProperty("criteria.0.instructions", "Use text.");
     const readout = JSON.parse(await readFile(join(readoutDirectory, "readout.json"), "utf8"));
@@ -223,6 +228,21 @@ describe("ScopeExperimentReporter", () => {
     const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
     expect(readout).toHaveProperty("runs.0.id", "trajectory-item-bare");
     expect(readout).toHaveProperty("runs.0.metadata.graderConfig.criteria.0.instructions", "Use text.");
+  });
+
+  it("records a diagnostic when the reporter's ATIF differs from the one the judges cited", async () => {
+    const reporter = new ScopeExperimentReporter();
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    const matching = result("item-bare");
+    matching.grade.metadata.scope.atifSha256 = atifSha256(await toAtif(matching.trajectory));
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: matching });
+    const differing = result("item-learn");
+    differing.grade.metadata.scope.atifSha256 = "stale";
+    await reporter.onTrialResult({ item: item("item-learn", "learn"), result: differing });
+
+    expect(reporter.createManifest().diagnostics.messages).toEqual([
+      "The ATIF trajectory of item-learn differs from the one its judges cited; step citations may not resolve",
+    ]);
   });
 
   it("persists schema-validation failures instead of throwing them away", async () => {

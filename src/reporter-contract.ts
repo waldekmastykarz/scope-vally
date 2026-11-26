@@ -1,3 +1,4 @@
+import type { AtifTrajectory } from "./atif.js";
 import type { ScopeResult } from "./contract.js";
 
 export const SCOPE_REPORTER_MANIFEST_VERSION = "1.0" as const;
@@ -48,7 +49,8 @@ export interface ScopeReporterTrial {
     cacheWriteTokens: number;
     requests: number;
   };
-  trajectoryEvents: unknown[];
+  /** The trial's ATIF trajectory, converted with the same function the grader uses. */
+  atif?: AtifTrajectory;
 }
 
 export interface ScopeReporterManifest {

@@ -10,7 +10,7 @@ import type {
 } from "../src/reporter-contract.js";
 
 const scopeFixture = JSON.parse(await readFile(
-  new URL("./fixtures/scope-grader/scope-result.v2.json", import.meta.url),
+  new URL("./fixtures/scope-grader/scope-result.v3.json", import.meta.url),
   "utf8",
 )) as ScopeResult;
 
@@ -84,7 +84,17 @@ function trial(
       cacheWriteTokens: 50,
       requests: 1,
     },
-    trajectoryEvents: [{ type: "tool_call" }, { type: "tool_result" }],
+    atif: {
+      schema_version: "ATIF-v1.8",
+      agent: { name: "copilot-sdk", version: "unknown" },
+      steps: [{ step_id: 1, source: "agent", message: "", tool_calls: [{ tool_call_id: "c1", function_name: "create", arguments: {} }] }],
+      subagent_trajectories: [{
+        schema_version: "ATIF-v1.8",
+        trajectory_id: "worker-1",
+        agent: { name: "copilot-sdk", version: "unknown" },
+        steps: [{ step_id: 1, source: "agent", message: "", tool_calls: [{ tool_call_id: "c2", function_name: "bash", arguments: {} }] }],
+      }],
+    },
   };
 }
 
@@ -127,7 +137,7 @@ describe("Scope readout", () => {
     expect(bareResult.score).toBeLessThan(extensionResult.score);
     expect(extensionResult.deltaTokens).toBe(2_000);
     expect(readout.behaviorAnalysis.profiles[0].behaviors[0].rate.total).toBe(2);
-    expect(extensionResult.requests).toBe(1);
+    expect(extensionResult.requests).toBe(2);
     expect(extensionResult.codeGenerationRate).toBe(1);
     expect(extensionResult.defects).toBe(0);
     expect(readout.runs[0].metadata).toMatchObject({
@@ -165,8 +175,7 @@ describe("Scope readout", () => {
       affectedDimensions: ["idiomaticUse"],
       behaviorChain: "The skill omitted the required output constraint.",
       evidence: "The generated workspace contained unrelated output.",
-      trajectoryId: extensionFailed.scope!.trajectoryId,
-      eventIndex: 1,
+      stepId: 1,
     }];
     const extensionPassed = trial("learn-pass", extension, "passed", 1_000);
 
@@ -248,8 +257,7 @@ describe("Scope readout", () => {
       affectedDimensions: ["idiomaticUse"],
       behaviorChain: "The skill omitted the required output constraint.",
       evidence: "The generated workspace contained an unrelated file.",
-      trajectoryId: failed.scope!.trajectoryId,
-      eventIndex: 1,
+      stepId: 1,
     }, {
       label: "MissingUsageExamples",
       section: "fix",
@@ -258,8 +266,8 @@ describe("Scope readout", () => {
       affectedDimensions: ["idiomaticUse"],
       behaviorChain: "The skill omitted the required output constraint.",
       evidence: "The same run confirms the missing guidance.",
-      trajectoryId: failed.scope!.trajectoryId,
-      eventIndex: 2,
+      stepId: 1,
+      subagentTrajectoryId: "worker-1",
     }];
 
     const readout = buildReadout(manifest([bareTrial, failed]), { targetProfileId: extension.id }) as any;
@@ -273,6 +281,12 @@ describe("Scope readout", () => {
     });
     expect(readout.actionList.fix[0].description).toContain("Contains no unrelated output");
     expect(readout.actionList.fix[0].evidence.every((entry: any) => entry.runId === "run-learn")).toBe(true);
+    expect(readout.actionList.fix[0].evidence.map(({ stepId, subagentTrajectoryId }: any) => ({ stepId, subagentTrajectoryId })))
+      .toEqual([{ stepId: 1, subagentTrajectoryId: undefined }, { stepId: 1, subagentTrajectoryId: "worker-1" }]);
+    const run = readout.runs.find((entry: any) => entry.id === "run-learn");
+    expect(run.results.criteriaResults["Uses the requested text format"]).toMatchObject({ trajectoryRef: "answer.txt", stepId: 2 });
+    expect(run.results.behaviorObservations[0]).toMatchObject({ stepId: 2 });
+    expect(run.results.behaviorObservations[0]).not.toHaveProperty("turnNumber");
   });
 
   it("compares profiles that differ by model and selects the target by profile name", async () => {

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
+import { countAtifToolCalls, describeAtifStep } from "./atif.js";
 import { tryCalculateModelCost } from "./pricing.js";
 import type {
   ScopeReporterCriterion,
@@ -318,7 +319,7 @@ function aggregateBehaviors(trials: ScopeReporterTrial[]): unknown[] {
       source: normalizeSource(first.observation.sourceArtifact),
       evidence: entries.map(({ trial, observation }) => ({
         runId: trial.runId,
-        turnNumber: observation.eventIndex,
+        ...stepFields(observation),
         excerpt: observation.evidence,
       })),
     };
@@ -355,7 +356,7 @@ function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
       criteriaResults: Object.fromEntries(trial.scope!.criteria.map((criterion) => [criterion.name, {
         result: criterionResult(criterion.state),
         reason: criterion.reason,
-        ...(criterionEvidenceLocation(criterion) ? { trajectoryRef: criterionEvidenceLocation(criterion) } : {}),
+        ...criterionLocation(criterion),
       }])),
       behaviorObservations: trial.scope!.behaviorObservations.map((observation) => ({
         behavior: observation.behavior,
@@ -363,7 +364,7 @@ function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
         extensionPointSurface: observation.extensionPointSurface,
         sourceArtifact: observation.sourceArtifact,
         evidence: observation.evidence,
-        turnNumber: observation.eventIndex,
+        ...stepFields(observation),
       })),
       rootCauses: trial.scope!.rootCauses.map((rootCause) => ({
         label: rootCause.label,
@@ -563,10 +564,7 @@ function defectCount(trial: ScopeReporterTrial): number {
 }
 
 function toolCallCount(trial: ScopeReporterTrial): number {
-  return trial.trajectoryEvents.filter((event) => {
-    if (!event || typeof event !== "object") return false;
-    return (event as { type?: unknown }).type === "tool_call";
-  }).length;
+  return trial.atif ? countAtifToolCalls(trial.atif) : 0;
 }
 
 function selectPassed(trial: ScopeReporterTrial): boolean {
@@ -580,25 +578,33 @@ function scopeCriterion(trial: ScopeReporterTrial, name: string): ScopeCriterion
 function criterionEvidenceExcerpt(criterion: ScopeCriterionResult | undefined): string {
   if (!criterion) return "Criterion result is missing";
   const evidence = criterion.evidence.flatMap((reference) => {
-    const location = reference.path ?? (
-      reference.trajectoryId && reference.eventIndex != null
-        ? `${reference.trajectoryId}:${reference.eventIndex}`
-        : undefined
-    );
+    const location = [
+      reference.path,
+      reference.stepId !== undefined
+        ? describeAtifStep({ stepId: reference.stepId, subagentTrajectoryId: reference.subagentTrajectoryId })
+        : undefined,
+    ].filter(Boolean).join(", ") || undefined;
     const detail = [location, reference.description].filter(Boolean).join(": ");
     return detail ? [detail] : [];
   });
   return [criterion.reason, ...evidence].join(" | ");
 }
 
-function criterionEvidenceLocation(criterion: ScopeCriterionResult): string | undefined {
-  for (const reference of criterion.evidence) {
-    if (reference.path) return reference.path;
-    if (reference.trajectoryId && reference.eventIndex != null) {
-      return `${reference.trajectoryId}:${reference.eventIndex}`;
-    }
-  }
-  return undefined;
+/** The first cited workspace file (`trajectoryRef`) and the first cited trajectory step of a criterion verdict. */
+function criterionLocation(criterion: ScopeCriterionResult): Record<string, unknown> {
+  const path = criterion.evidence.find((reference) => reference.path)?.path;
+  const step = criterion.evidence.find((reference) => reference.stepId !== undefined);
+  return {
+    ...(path ? { trajectoryRef: path } : {}),
+    ...(step ? stepFields(step) : {}),
+  };
+}
+
+function stepFields(reference: { stepId?: number | undefined; subagentTrajectoryId?: string | undefined }): Record<string, unknown> {
+  return {
+    ...(reference.stepId !== undefined ? { stepId: reference.stepId } : {}),
+    ...(reference.subagentTrajectoryId ? { subagentTrajectoryId: reference.subagentTrajectoryId } : {}),
+  };
 }
 
 // A Select-failed run counts as failing every quality criterion, so blocked criteria are "fail", not "skipped".
@@ -657,7 +663,7 @@ function round(value: number, digits: number): number {
 export function actionEvidence(rootCause: ScopeRootCause, trial: ScopeReporterTrial): Record<string, unknown> {
   return {
     runId: trial.runId,
-    ...(rootCause.eventIndex != null ? { turnNumber: rootCause.eventIndex } : {}),
+    ...stepFields(rootCause),
     excerpt: rootCause.evidence,
   };
 }

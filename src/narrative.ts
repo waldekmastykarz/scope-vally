@@ -1,9 +1,9 @@
-import { approveAll, defineTool } from "@github/copilot-sdk";
+import { createCopilotLlmClient, type LlmClient } from "@microsoft/vally";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { createCopilotJudgeClient, type ScopeJudgeClientFactory } from "./judge-client.js";
-import { validatedHandler } from "./judging.js";
+import { describeAtifStep, hasAtifStep, serializeAtif, type AtifTrajectory } from "./atif.js";
+import { emptyJudgeUsage, runReadOnlyJudge } from "./vally-judge.js";
 import { calculateModelCost, hasModelPricing } from "./pricing.js";
 import { findProfile, type ReadoutNarrative } from "./readout.js";
 import type { ScopeReporterManifest, ScopeReporterProfile } from "./reporter-contract.js";
@@ -13,13 +13,13 @@ export const READOUT_SYNTHESIS_POLICY_VERSION = "2026-09-14.1" as const;
 
 const evidenceSchema = z.object({
   runId: z.string(),
-  stepId: z.string().optional(),
-  turnNumber: z.number().int().nonnegative().optional(),
+  stepId: z.number().int().positive().optional(),
+  subagentTrajectoryId: z.string().min(1).optional(),
   criterionName: z.string().optional(),
   excerpt: z.string().optional(),
 });
 const runsSchema = z.object({ passed: z.number().int().nonnegative(), total: z.number().int().positive() });
-const narrativeSchema = z.object({
+const narrativeObjectSchema = z.object({
   keyFinding: z.string().min(1),
   criteriaAnalysis: z.string().min(1),
   profileNarratives: z.record(z.string(), z.string().min(1)),
@@ -57,11 +57,38 @@ const narrativeSchema = z.object({
   }),
 });
 
+/** Rejects action evidence that cites a step missing from that run's ATIF trajectory, so the judge can correct it. */
+function narrativeSchema(atifByRunId: Map<string, AtifTrajectory>) {
+  return narrativeObjectSchema.superRefine((value, context) => {
+    for (const section of ["fix", "create", "constraints"] as const) {
+      value.actions[section].forEach((action, actionIndex) => {
+        action.evidence.forEach((item, evidenceIndex) => {
+          const path = ["actions", section, actionIndex, "evidence", evidenceIndex];
+          if (item.subagentTrajectoryId !== undefined && item.stepId === undefined) {
+            context.addIssue({ code: "custom", path, message: "subagentTrajectoryId requires stepId" });
+            return;
+          }
+          if (item.stepId === undefined) return;
+          const atif = atifByRunId.get(item.runId);
+          const step = { stepId: item.stepId, subagentTrajectoryId: item.subagentTrajectoryId };
+          if (!atif || !hasAtifStep(atif, step)) {
+            context.addIssue({
+              code: "custom",
+              path,
+              message: `Run ${item.runId} has no trajectory ${describeAtifStep(step)}`,
+            });
+          }
+        });
+      });
+    }
+  });
+}
+
 export interface NarrativeGenerationOptions {
   model: string;
   workingDirectory: string;
   targetProfileId?: string;
-  clientFactory?: ScopeJudgeClientFactory;
+  llmClientFactory?: () => Promise<LlmClient>;
 }
 
 export async function generateReadoutNarrative(
@@ -104,6 +131,8 @@ export async function generateReadoutNarrative(
   const baselineAggregate = profileAggregates.find((profile) => profile.profileId === baseline.id);
   const targetAggregate = profileAggregates.find((profile) => profile.profileId === target.id);
   const trialFiles = manifest.profiles.map((profile, index) => ({ profileId: profile.id, file: `trials-${index + 1}.json` }));
+  const atifByRunId = new Map(manifest.trials.flatMap((trial) => trial.atif ? [[trial.runId, trial.atif] as const] : []));
+  const trajectoryFiles = new Map([...atifByRunId.keys()].map((runId, index) => [runId, `trajectory-${index + 1}.json`]));
   const payload = {
     instruction: manifest.trials[0]?.instruction,
     rubric: manifest.trials[0]?.criteria ?? [],
@@ -144,41 +173,34 @@ export async function generateReadoutNarrative(
       outputMetrics: trial.scope?.outputMetrics,
       errors: trial.scope?.errors,
       artifactRefs: trial.artifactRefs,
-      trajectoryEvents: trial.trajectoryEvents,
+      ...(trajectoryFiles.has(trial.runId) ? { trajectoryFile: trajectoryFiles.get(trial.runId) } : {}),
     }));
     await writeFile(
       join(options.workingDirectory, trialFiles[index]!.file),
       `${JSON.stringify({ profileId: profile.id, trials }, null, 2)}\n`,
     );
   }
-  let narrative: z.infer<typeof narrativeSchema> | undefined;
-  const submitNarrative = defineTool("submit_scope_readout_narrative", {
-    description: "Submit Scope readout prose and target-profile interventions.",
-    parameters: narrativeSchema,
-    skipPermission: true,
-    handler: validatedHandler(narrativeSchema, (value) => {
-      narrative = value;
-    }),
-  });
-  const client = (options.clientFactory ?? createCopilotJudgeClient)();
-  await client.start();
-  try {
-    const session = await client.createSession({
-      model: options.model,
-      onPermissionRequest: approveAll,
-      workingDirectory: options.workingDirectory,
-      tools: [submitNarrative],
-    });
-    try {
-      await session.sendAndWait({ prompt: `${NARRATIVE_PROMPT}\n\n${JSON.stringify(payload, null, 2)}` }, NARRATIVE_TIMEOUT_MS);
-    } finally {
-      await session.disconnect();
-    }
-  } finally {
-    await client.stop();
+  for (const [runId, file] of trajectoryFiles) {
+    await writeFile(join(options.workingDirectory, file), serializeAtif(atifByRunId.get(runId)!));
   }
-  if (!narrative) throw new Error("Readout narrative judge did not call submit_scope_readout_narrative");
-  return narrative;
+  const llm = await (options.llmClientFactory ?? createCopilotLlmClient)();
+  try {
+    return await runReadOnlyJudge(llm, {
+      systemMessage: NARRATIVE_PROMPT,
+      userMessage: JSON.stringify(payload, null, 2),
+      toolName: "submit_scope_readout_narrative",
+      toolDescription: "Submit Scope readout prose and target-profile interventions.",
+      schema: narrativeSchema(atifByRunId),
+      workingDirectory: options.workingDirectory,
+      evidenceFiles: [
+        ...trialFiles.map(({ file }) => join(options.workingDirectory, file)),
+        ...[...trajectoryFiles.values()].map((file) => join(options.workingDirectory, file)),
+      ],
+      defaultTimeoutMs: NARRATIVE_TIMEOUT_MS,
+    }, { model: options.model }, emptyJudgeUsage()) as ReadoutNarrative;
+  } finally {
+    await llm.shutdown();
+  }
 }
 
 const NARRATIVE_PROMPT = `Create only the prose and Layer 3 interventions for a Scope structured readout.
@@ -191,11 +213,13 @@ Hard constraints:
 - In criteriaAnalysis, distinguish persistent failures across profiles, target improvements, target regressions, and universally passing criteria.
 - For each profile narrative, state consistent behavior, skipped or misused extension points, and the execution outcome pattern. Use detailed per-trial evidence, not aggregate rates alone.
 - Per-trial evidence for each profile is in the JSON file named in trialFiles, in your working directory. Read the target profile's file completely and read other profiles' files for comparative evidence.
+- Each run's ATIF trajectory is in the file named by its trajectoryFile, in your working directory. Subagents are embedded in its subagent_trajectories array, each with its own trajectory_id and step_id sequence.
+- When action evidence points to a trajectory step, cite stepId (the ATIF step_id), plus subagentTrajectoryId for a step in an embedded subagent trajectory.
 - Layer 3 targets exactly targetProfileId. Every action evidence runId must belong to that profile's trial file.
 - Count distinct affected target run IDs. Every runs.total must equal targetRunCount.
 - Cover every non-prerequisite target criterion below 100% in an action or evidence-backed constraint. Include the exact criterion name in that item.
 - Do not emit actions for criteria at 100%.
-- When target root causes do not explain a failed criterion, inspect that target run's behaviors, trajectory events, artifact references, and criterion evidence to derive an evidence-backed behavior chain and root cause.
+- When target root causes do not explain a failed criterion, inspect that target run's behaviors, ATIF trajectory, artifact references, and criterion evidence to derive an evidence-backed behavior chain and root cause.
 - Extend a relevant existing target artifact before proposing a new one. Use create only when evidence shows no suitable host exists.
 - Every create item must explain in rationale why the target's existing artifacts are unsuitable.
 - Treat StaleTrainingData as a condition an extension may mitigate. Route it to a target artifact fix or a create action unless supplied evidence proves authored content cannot mitigate it.

@@ -1,4 +1,4 @@
-export const SCOPE_RESULT_VERSION = "2.0" as const;
+export const SCOPE_RESULT_VERSION = "3.0" as const;
 
 export type ScopeScenarioType = "code" | "response";
 export type ScopeClassification =
@@ -15,9 +15,13 @@ export type ScopeCheckState =
 
 export interface ScopeEvidenceReference {
   kind: "trajectory" | "diff" | "artifact" | "workspace" | "judge";
+  /** A workspace file relative to the workspace root, or an evidence file. */
   path?: string;
   trajectoryId?: string;
-  eventIndex?: number;
+  /** ATIF `step_id` in the trial's ATIF trajectory. */
+  stepId?: number;
+  /** `trajectory_id` of the embedded subagent trajectory that contains `stepId`; absent for the root. */
+  subagentTrajectoryId?: string;
   description?: string;
 }
 
@@ -60,8 +64,8 @@ export interface ScopeBehaviorObservation {
   extensionPointSurface: string;
   sourceArtifact: string;
   evidence: string;
-  trajectoryId: string;
-  eventIndex: number;
+  stepId: number;
+  subagentTrajectoryId?: string;
 }
 
 export interface ScopeRootCause {
@@ -76,8 +80,8 @@ export interface ScopeRootCause {
   affectedDimensions: Array<Exclude<ScopeClassification, "prerequisite">>;
   behaviorChain: string;
   evidence: string;
-  trajectoryId?: string;
-  eventIndex?: number;
+  stepId?: number;
+  subagentTrajectoryId?: string;
 }
 
 export interface ScopeUsageEvidence {
@@ -86,7 +90,13 @@ export interface ScopeUsageEvidence {
   completionTokens: number;
   cachedTokens: number;
   cost?: { provider: string; unit: string; amount: number };
-  trajectories: Array<{ trajectoryId: string; eventIndexes: number[] }>;
+}
+
+/** Token usage of the grade's read-only judges (criteria and behavior analysis), as reported by Vally's judge client. */
+export interface ScopeJudgeUsage {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
 }
 
 export interface ScopeError {
@@ -121,6 +131,9 @@ export interface ScopeResult {
   rootCauses: ScopeRootCause[];
   outputMetrics?: ScopeOutputMetrics;
   usage: ScopeUsageEvidence;
+  judgeUsage: ScopeJudgeUsage;
+  /** SHA-256 of the serialized ATIF trajectory the judges cited, to verify copies written elsewhere. */
+  atifSha256?: string;
   artifacts: ScopeEvidenceReference[];
   errors: ScopeError[];
   projection: ScopeProjection;

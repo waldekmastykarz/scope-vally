@@ -24,23 +24,28 @@ function gate(name: "build" | "test" | "run", state: ScopeGateResult["state"] = 
 
 function dependencies(overrides: Partial<ScopeGraderDependencies> = {}) {
   const client = { start: vi.fn(), stop: vi.fn(), createSession: vi.fn() };
+  const llm = { judge: vi.fn(), shutdown: vi.fn() };
   const workspaceFactory = {
     initialize: vi.fn(),
     create: vi.fn().mockResolvedValue("/isolated/execution-gates"),
   };
   const base: ScopeGraderDependencies = {
     clientFactory: () => client as never,
+    llmClientFactory: vi.fn(async () => llm as never),
+    indexWorkspace: vi.fn(async (root: string, indexPath: string) => ({ root, files: ["new.ts"], indexPath })),
     preserveEvidence: vi.fn().mockResolvedValue({
-      trajectory: { id: "trial", events: [] }, patch: "diff --git a/new.ts b/new.ts\n+export {};\n", directory: "/artifacts/scope/evidence", manifestPath: "/artifacts/scope/evidence/manifest.json",
-      references: [], usage: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, trajectories: [] },
+      trajectoryId: "trial", atif: { schema_version: "ATIF-v1.8", steps: [] }, atifSha256: "atif-hash",
+      directory: "/artifacts/scope/evidence", trajectoryPath: "/artifacts/scope/evidence/trajectory.json",
+      patch: "diff --git a/new.ts b/new.ts\n+export {};\n",
+      references: [], usage: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 },
     }),
     createWorkspaceFactory: vi.fn(() => workspaceFactory as never),
-    evaluateCriterion: vi.fn(async (_client, _factory, criterion) => resultFor(criterion)),
+    evaluateCriterion: vi.fn(async (_llm, _evidence, criterion) => resultFor(criterion)),
     evaluateGate: vi.fn(async (_client, _factory, name) => gate(name)),
     analyzeBehavior: vi.fn().mockResolvedValue({ behaviorObservations: [], rootCauses: [] }),
     ...overrides,
   };
-  return { base, client, workspaceFactory };
+  return { base, client, llm, workspaceFactory };
 }
 
 function input(configuration: Record<string, unknown>) {
@@ -83,13 +88,13 @@ describe("ScopeGrader", () => {
 
     expect(base.evaluateCriterion).toHaveBeenCalledTimes(2);
     for (const call of vi.mocked(base.evaluateCriterion).mock.calls) {
-      expect(call[6]).toBe("shared rules");
+      expect(call[4]).toBe("shared rules");
     }
   });
 
   it("evaluates Select before mechanical gates", async () => {
     const order: string[] = [];
-    const evaluateCriterion = vi.fn(async (_client, _factory, criterion: ScopeGraderConfig["criteria"][number]) => {
+    const evaluateCriterion = vi.fn(async (_llm, _evidence, criterion: ScopeGraderConfig["criteria"][number]) => {
       order.push(`criterion:${criterion.name}`);
       return resultFor(criterion);
     });
@@ -168,14 +173,14 @@ describe("ScopeGrader", () => {
     } as never);
 
     const options = { reasoningEffort: "max", turnTimeoutMs: 45_000, signal: controller.signal };
-    expect(vi.mocked(base.evaluateCriterion).mock.calls[0]?.at(-1)).toEqual(options);
+    expect(vi.mocked(base.evaluateCriterion).mock.calls[0]?.[5]).toEqual({ model: "judge", ...options });
+    expect(vi.mocked(base.analyzeBehavior).mock.calls[0]?.[3]).toEqual({ model: "judge", ...options });
     expect(vi.mocked(base.evaluateGate).mock.calls.map((call) => call.at(-1))).toEqual([options, options, options]);
-    expect(vi.mocked(base.analyzeBehavior).mock.calls[0]?.at(-1)).toEqual(options);
   });
 
   it("stops grading when the Vally scoring budget is aborted", async () => {
     const controller = new AbortController();
-    const { base, client } = dependencies({
+    const { base, llm } = dependencies({
       evaluateCriterion: vi.fn(async () => {
         controller.abort(new Error("scoring timeout"));
         throw new Error("scoring timeout");
@@ -191,7 +196,7 @@ describe("ScopeGrader", () => {
     expect(base.evaluateCriterion).toHaveBeenCalledOnce();
     expect(base.evaluateGate).not.toHaveBeenCalled();
     expect(base.analyzeBehavior).not.toHaveBeenCalled();
-    expect(client.stop).toHaveBeenCalledOnce();
+    expect(llm.shutdown).toHaveBeenCalledOnce();
     expect(result.status).toBe("error");
     expect(scope.errors).toEqual([
       { stage: "infrastructure", message: "Grading aborted before completion: scoring timeout" },
@@ -218,20 +223,20 @@ describe("ScopeGrader", () => {
     });
   });
 
-  it("passes Vally's judge provider to judge sessions and redacts its credentials from errors", async () => {
+  it("passes Vally's judge provider to every judge and redacts its credentials from gate session errors", async () => {
     const resolveJudgeProvider = vi.fn().mockResolvedValue({
       provider: { baseUrl: "https://judge.example.test", apiKey: "secret-key" },
       redact: (error: Error) => {
         error.message = error.message.replace("secret-key", "[REDACTED]");
       },
     });
-    const evaluateCriterion = vi.fn(async (client: any) => {
-      await client.createSession({});
-      throw new Error("unreachable");
+    const evaluateGate = vi.fn(async (client: any, _factory, name: "build" | "test" | "run") => {
+      if (name === "build") await client.createSession({});
+      return gate(name);
     });
     const { base, client } = dependencies({
       resolveJudgeProvider: resolveJudgeProvider as never,
-      evaluateCriterion: evaluateCriterion as never,
+      evaluateGate: evaluateGate as never,
     });
     client.createSession.mockRejectedValue(new Error("401 for secret-key"));
     const spec = { baseUrl: "https://judge.example.test", apiKeyEnv: "KEY" };
@@ -240,10 +245,11 @@ describe("ScopeGrader", () => {
     const scope = result.metadata?.scope as any;
 
     expect(resolveJudgeProvider).toHaveBeenCalledWith(spec);
-    expect(evaluateCriterion.mock.calls[0]?.at(-1)).toMatchObject({
+    expect(vi.mocked(base.evaluateCriterion).mock.calls[0]?.[5]).toMatchObject({ provider: spec });
+    expect(evaluateGate.mock.calls[0]?.at(-1)).toMatchObject({
       provider: { baseUrl: "https://judge.example.test", apiKey: "secret-key" },
     });
-    expect(scope.criteria[0].reason).toBe("401 for [REDACTED]");
+    expect(scope.gates.build.reason).toBe("401 for [REDACTED]");
   });
 
   it("reports an unresolvable judge provider as an infrastructure error", async () => {
@@ -261,11 +267,50 @@ describe("ScopeGrader", () => {
     expect(base.evaluateCriterion).not.toHaveBeenCalled();
   });
 
-  it("stops its per-grade judge client after successful evaluation", async () => {
-    const { base, client } = dependencies();
+  it("shuts down Vally's judge client and starts no gate client when no gate needs a session", async () => {
+    const { base, client, llm } = dependencies();
+    await new ScopeGrader(base).grade(input(config(prerequisites)));
+    expect(llm.shutdown).toHaveBeenCalledOnce();
+    expect(client.start).not.toHaveBeenCalled();
+    expect(client.stop).not.toHaveBeenCalled();
+  });
+
+  it("starts the gate client once for prompted gates and stops it after grading", async () => {
+    const evaluateGate = vi.fn(async (gateClient: any, _factory, name: "build" | "test" | "run") => {
+      await gateClient.createSession({});
+      return gate(name);
+    });
+    const { base, client } = dependencies({ evaluateGate: evaluateGate as never });
     await new ScopeGrader(base).grade(input(config(prerequisites)));
     expect(client.start).toHaveBeenCalledOnce();
+    expect(client.createSession).toHaveBeenCalledTimes(3);
     expect(client.stop).toHaveBeenCalledOnce();
+  });
+
+  it("gives read-only judges the indexed workspace snapshot and reports their usage and the ATIF hash", async () => {
+    const evaluateCriterion = vi.fn(async (_llm, _evidence, criterion, _prompt, _shared, _options, usage) => {
+      usage.calls++;
+      usage.inputTokens += 100;
+      return resultFor(criterion);
+    });
+    const { base, llm, workspaceFactory } = dependencies({ evaluateCriterion: evaluateCriterion as never });
+    (workspaceFactory as any).snapshotPath = "/artifacts/scope/workspace-snapshot";
+
+    const result = await new ScopeGrader(base).grade(input(config(prerequisites)));
+
+    expect(base.indexWorkspace).toHaveBeenCalledWith(
+      "/artifacts/scope/workspace-snapshot",
+      "/artifacts/scope/evidence/workspace-index.txt",
+    );
+    expect(evaluateCriterion.mock.calls[0]?.[0]).toBe(llm);
+    expect(evaluateCriterion.mock.calls[0]?.[1]).toMatchObject({
+      workingDirectory: "/artifacts/scope",
+      workspace: { root: "/artifacts/scope/workspace-snapshot", files: ["new.ts"] },
+    });
+    expect(result.metadata?.scope).toMatchObject({
+      judgeUsage: { calls: 1, inputTokens: 100, outputTokens: 0 },
+      atifSha256: "atif-hash",
+    });
   });
 
   it("places judge workspaces beside live workspaces when artifactDir is absent", async () => {
@@ -324,7 +369,7 @@ describe("ScopeGrader", () => {
   });
 
   it("surfaces criterion judge errors without converting them to failures", async () => {
-    const { base, client } = dependencies({
+    const { base, llm } = dependencies({
       evaluateCriterion: vi.fn().mockRejectedValue(new Error("judge unavailable")),
     });
     const result = await new ScopeGrader(base).grade(input(config(prerequisites)));
@@ -334,7 +379,7 @@ describe("ScopeGrader", () => {
     expect(result.passed).toBe(false);
     expect(scope.criteria[0].state).toBe("error");
     expect(scope.errors[0]).toMatchObject({ stage: "judge", criterion: "Select" });
-    expect(client.stop).toHaveBeenCalledOnce();
+    expect(llm.shutdown).toHaveBeenCalledOnce();
   });
 
   it("returns a distinct capture error when trajectory evidence cannot be preserved", async () => {

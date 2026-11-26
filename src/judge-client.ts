@@ -115,3 +115,26 @@ export function withErrorRedaction(client: ScopeJudgeClient, redact: (error: unk
     }),
   };
 }
+
+/** Starts the underlying client on its first session, so a grade that never needs it never starts it. */
+export class LazyJudgeClient implements ScopeJudgeClient {
+  private starting?: Promise<ScopeJudgeClient>;
+
+  constructor(private readonly factory: () => ScopeJudgeClient) {}
+
+  async start(): Promise<void> {}
+
+  async stop(): Promise<void> {
+    const client = await this.starting?.catch(() => undefined);
+    await client?.stop();
+  }
+
+  async createSession(config: Record<string, unknown>): Promise<ScopeJudgeSession> {
+    this.starting ??= (async () => {
+      const client = this.factory();
+      await client.start();
+      return client;
+    })();
+    return (await this.starting).createSession(config);
+  }
+}

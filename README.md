@@ -57,7 +57,7 @@ Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with ac
 
 ## Read the evidence
 
-Open `results/scope/readout.json` for the comparison, behavior analysis, and recommended fixes. Check `scope-readout.manifest.json` for `finalization.status: succeeded`; a zero CLI exit alone does not guarantee a completed readout. Each trial also gets `trajectory.json` and `grade-result.json` beside Vally's run artifacts.
+Open `results/scope/readout.json` for the comparison, behavior analysis, and recommended fixes. Check `scope-readout.manifest.json` for `finalization.status: succeeded`; a zero CLI exit alone does not guarantee a completed readout. Each trial also gets `trajectory.json` (ATIF, with subagents embedded) and `grade-result.json` beside Vally's run artifacts. The readout's step citations point into that `trajectory.json`.
 
 The [walkthrough's verification step](docs/first-evaluation.md#5-run-and-inspect-the-readout) checks completeness and validates the readout. A single trial demonstrates the pipeline, not statistical significance: measure quality and total task cost, make a targeted change, and rerun.
 

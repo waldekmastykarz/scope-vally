@@ -1,4 +1,4 @@
-import type { Grader, GraderInput, GraderResult } from "@microsoft/vally";
+import { createCopilotLlmClient, type Grader, type GraderInput, type GraderResult, type LlmClient } from "@microsoft/vally";
 import { dirname, join } from "node:path";
 import { parseScopeGraderConfig, type ScopeGraderConfig } from "./config.js";
 import {
@@ -8,23 +8,29 @@ import {
   type ScopeGateResult,
   type ScopeResult,
 } from "./contract.js";
-import { preserveTrajectory, ScopeEvidenceError, type PreservedTrajectoryEvidence } from "./evidence.js";
+import { indexWorkspace, preserveTrajectory, ScopeEvidenceError, type PreservedTrajectoryEvidence } from "./evidence.js";
 import { blockedGate, DEFAULT_GATE_PROMPTS, initialGates, shouldExecuteRun, shouldExecuteTest } from "./gates.js";
 import { throwIfAborted } from "./abort.js";
 import {
   createCopilotJudgeClient,
+  LazyJudgeClient,
   type ScopeJudgeClient,
   type ScopeJudgeClientFactory,
   type ScopeJudgeOptions,
   withErrorRedaction,
 } from "./judge-client.js";
 import { resolveJudgeProvider, type ResolvedJudgeProvider } from "./provider.js";
-import { analyzeBehavior, evaluateCriterion, evaluateGate, judgeErrorEvidence } from "./judging.js";
+import { analyzeBehavior, evaluateCriterion, evaluateGate, judgeErrorEvidence, type JudgeEvidence } from "./judging.js";
+import { emptyJudgeUsage, type ReadOnlyJudgeOptions } from "./vally-judge.js";
 import { projectScopeResult } from "./projection.js";
 import { IsolatedWorkspaceFactory } from "./workspace.js";
 
 export interface ScopeGraderDependencies {
+  /** Copilot client for prompted execution gates, which need shell access. */
   clientFactory: ScopeJudgeClientFactory;
+  /** Vally's read-only judge client for criteria and behavior analysis. */
+  llmClientFactory: () => Promise<LlmClient>;
+  indexWorkspace: typeof indexWorkspace;
   preserveEvidence: typeof preserveTrajectory;
   createWorkspaceFactory: (source: string, artifacts: string) => IsolatedWorkspaceFactory;
   evaluateCriterion: typeof evaluateCriterion;
@@ -35,6 +41,8 @@ export interface ScopeGraderDependencies {
 
 const DEFAULT_DEPENDENCIES: ScopeGraderDependencies = {
   clientFactory: createCopilotJudgeClient,
+  llmClientFactory: createCopilotLlmClient,
+  indexWorkspace,
   preserveEvidence: preserveTrajectory,
   createWorkspaceFactory: (source, artifacts) => new IsolatedWorkspaceFactory(source, artifacts),
   evaluateCriterion,
@@ -166,6 +174,26 @@ export class ScopeGrader implements Grader {
       );
     }
 
+    let workspaceEvidence: JudgeEvidence["workspace"];
+    try {
+      workspaceEvidence = await this.dependencies.indexWorkspace(
+        workspaceFactory.snapshotPath,
+        join(evidence.directory, "workspace-index.txt"),
+      );
+    } catch (error) {
+      return this.fatalError(
+        `Could not index the trial workspace: ${error instanceof Error ? error.message : String(error)}`,
+        "infrastructure",
+        config.scenario_type,
+        input.trajectory.id,
+      );
+    }
+    const judgeEvidence: JudgeEvidence = {
+      workingDirectory: join(judgeRoot, "scope"),
+      trajectory: evidence,
+      workspace: workspaceEvidence,
+    };
+
     const errors: ScopeError[] = [];
     const gates = initialGates(config.scenario_type);
     const criteria: ScopeCriterionResult[] = [];
@@ -173,36 +201,36 @@ export class ScopeGrader implements Grader {
     let rootCauses: ScopeResult["rootCauses"] = [];
     let behaviorError: string | undefined;
     const stimulusPrompt = resolveStimulusPrompt(input);
-    const baseClient = this.dependencies.clientFactory();
-    const client = judgeProvider ? withErrorRedaction(baseClient, judgeProvider.redact) : baseClient;
-    const judgeOptions: ScopeJudgeOptions = {
+    const judgeUsage = emptyJudgeUsage();
+    const readOnlyOptions: ReadOnlyJudgeOptions = {
+      model: config.model,
+      ...(config.reasoning_effort ? { reasoningEffort: config.reasoning_effort } : {}),
+      ...(config.provider ? { provider: config.provider } : {}),
+      ...(input.judgeTimeoutMs !== undefined ? { turnTimeoutMs: input.judgeTimeoutMs } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    };
+    const gateClient = new LazyJudgeClient(() => {
+      const client = this.dependencies.clientFactory();
+      return judgeProvider ? withErrorRedaction(client, judgeProvider.redact) : client;
+    });
+    const gateOptions: ScopeJudgeOptions = {
       ...(config.reasoning_effort ? { reasoningEffort: config.reasoning_effort } : {}),
       ...(judgeProvider ? { provider: judgeProvider.provider } : {}),
       ...(input.judgeTimeoutMs !== undefined ? { turnTimeoutMs: input.judgeTimeoutMs } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     };
-    let started = false;
+    let llm: LlmClient | undefined;
 
     try {
-      await client.start();
-      started = true;
+      llm = await this.dependencies.llmClientFactory();
+      const runCriterion = (criterion: ScopeGraderConfig["criteria"][number]) =>
+        this.runCriterion(llm!, judgeEvidence, criterion, config, stimulusPrompt, errors, readOnlyOptions, judgeUsage);
 
       const prerequisites = config.criteria.filter(
         (criterion) => criterion.classification === "prerequisite",
       );
-      for (const [index, criterion] of prerequisites.entries()) {
-        criteria.push(
-          await this.runCriterion(
-            client,
-            workspaceFactory,
-            criterion,
-            config,
-            index,
-            stimulusPrompt,
-            errors,
-            judgeOptions,
-          ),
-        );
+      for (const criterion of prerequisites) {
+        criteria.push(await runCriterion(criterion));
       }
 
       const prerequisiteErrors = criteria.filter((criterion) => criterion.state === "error");
@@ -221,15 +249,15 @@ export class ScopeGrader implements Grader {
         if (gates.select.state === "passed") {
           const executionWorkspace = await workspaceFactory.create("execution-gates");
           gates.build = requireBuildOutcome(
-            await this.runGate(client, workspaceFactory, "build", config, errors, executionWorkspace, judgeOptions),
+            await this.runGate(gateClient, workspaceFactory, "build", config, errors, executionWorkspace, gateOptions),
           );
           if (shouldExecuteTest(gates.build)) {
-            gates.test = await this.runGate(client, workspaceFactory, "test", config, errors, executionWorkspace, judgeOptions);
+            gates.test = await this.runGate(gateClient, workspaceFactory, "test", config, errors, executionWorkspace, gateOptions);
           } else {
             gates.test = blockedGate("test", "build", gates.build.state);
           }
           if (shouldExecuteRun(gates.build, gates.test)) {
-            gates.run = await this.runGate(client, workspaceFactory, "run", config, errors, executionWorkspace, judgeOptions);
+            gates.run = await this.runGate(gateClient, workspaceFactory, "run", config, errors, executionWorkspace, gateOptions);
           } else {
             gates.run = gates.build.state !== "passed"
               ? blockedGate("run", "build", gates.build.state)
@@ -245,7 +273,7 @@ export class ScopeGrader implements Grader {
       const remaining = config.criteria.filter(
         (criterion) => criterion.classification !== "prerequisite",
       );
-      for (const [index, criterion] of remaining.entries()) {
+      for (const criterion of remaining) {
         if (gates.select.state !== "passed") {
           criteria.push({
             name: criterion.name,
@@ -256,35 +284,23 @@ export class ScopeGrader implements Grader {
           });
           continue;
         }
-        criteria.push(
-          await this.runCriterion(
-            client,
-            workspaceFactory,
-            criterion,
-            config,
-            prerequisites.length + index,
-            stimulusPrompt,
-            errors,
-            judgeOptions,
-          ),
-        );
+        criteria.push(await runCriterion(criterion));
       }
 
       if (config.behavior.enabled) {
         throwIfAborted(input.signal);
         try {
           const behavior = await this.dependencies.analyzeBehavior(
-            client,
-            workspaceFactory,
-            evidence,
-            config.model,
+            llm,
+            judgeEvidence,
             {
               instruction: stimulusPrompt,
               scenarioType: config.scenario_type,
               gates,
               criteria,
             },
-            judgeOptions,
+            readOnlyOptions,
+            judgeUsage,
           );
           behaviorObservations = behavior.behaviorObservations;
           rootCauses = behavior.rootCauses;
@@ -307,9 +323,9 @@ export class ScopeGrader implements Grader {
           : `Judge client failed: ${message}`,
       });
     } finally {
-      if (started) {
+      for (const shutdown of [() => gateClient.stop(), () => llm?.shutdown()]) {
         try {
-          await client.stop();
+          await shutdown();
         } catch (error) {
           errors.push({
             stage: "infrastructure",
@@ -335,6 +351,8 @@ export class ScopeGrader implements Grader {
         defects: combineDefects([gates.build, gates.test, gates.run]),
       },
       usage: evidence.usage,
+      judgeUsage,
+      atifSha256: evidence.atifSha256,
       artifacts: evidence.references,
       errors,
       projection,
@@ -358,29 +376,28 @@ export class ScopeGrader implements Grader {
   }
 
   private async runCriterion(
-    client: ScopeJudgeClient,
-    workspaceFactory: IsolatedWorkspaceFactory,
+    llm: LlmClient,
+    evidence: JudgeEvidence,
     criterion: ScopeGraderConfig["criteria"][number],
     config: ScopeGraderConfig,
-    index: number,
     stimulusPrompt: string,
     errors: ScopeError[],
-    judgeOptions: ScopeJudgeOptions,
+    options: ReadOnlyJudgeOptions,
+    usage: ScopeResult["judgeUsage"],
   ): Promise<ScopeCriterionResult> {
-    throwIfAborted(judgeOptions.signal);
+    throwIfAborted(options.signal);
     try {
       return await this.dependencies.evaluateCriterion(
-        client,
-        workspaceFactory,
+        llm,
+        evidence,
         criterion,
-        config.model,
-        index,
         stimulusPrompt,
         config.criteria_instructions,
-        judgeOptions,
+        options,
+        usage,
       );
     } catch (error) {
-      if (judgeOptions.signal?.aborted) throw error;
+      if (options.signal?.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       errors.push({ stage: "judge", criterion: criterion.name, message });
       return {
@@ -448,7 +465,8 @@ export class ScopeGrader implements Grader {
       eligibleForComparison: false,
       behaviorObservations: [],
       rootCauses: [],
-      usage: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, trajectories: [] },
+      usage: { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 },
+      judgeUsage: emptyJudgeUsage(),
       artifacts: [],
       errors: [{ stage, message }],
       projection,

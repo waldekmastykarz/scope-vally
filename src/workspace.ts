@@ -13,6 +13,11 @@ export class IsolatedWorkspaceFactory {
     this.judgeDirectory = join(artifactDirectory, "scope", "judge-workspaces");
   }
 
+  /** The read-only snapshot of the trial workspace taken by `initialize()`. */
+  get snapshotPath(): string {
+    return this.snapshotDirectory;
+  }
+
   async initialize(): Promise<void> {
     await rm(this.snapshotDirectory, { recursive: true, force: true });
     await mkdir(this.snapshotDirectory, { recursive: true });

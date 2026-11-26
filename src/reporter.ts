@@ -8,9 +8,11 @@ import type {
   RunCompletionStatus,
   RunSummary,
   TrialResult,
+  Trajectory,
   TrialWorkItem,
 } from "@microsoft/vally";
-import type { ScopeResult } from "./contract.js";
+import { atifSha256, toAtif } from "./atif.js";
+import { SCOPE_RESULT_VERSION, type ScopeResult } from "./contract.js";
 import { AtifTrajectoryReporter } from "./atif-reporter.js";
 import { GradeResultReporter } from "./grade-result-reporter.js";
 import { generateReadoutNarrative, READOUT_SYNTHESIS_POLICY_VERSION } from "./narrative.js";
@@ -45,6 +47,7 @@ export class ScopeExperimentReporter implements PlanReporter {
   private readonly trials = new Map<string, ScopeReporterTrial>();
   private readonly duplicates = new Set<string>();
   private readonly started = new Set<string>();
+  private readonly messages: string[] = [];
 
   private options: ScopeReporterOptions;
   private configurationError?: string;
@@ -74,7 +77,9 @@ export class ScopeExperimentReporter implements PlanReporter {
       await this.checkpoint();
       return;
     }
-    this.trials.set(event.item.id, collectTrial(event.item, event.result, this.options.baselineVariant ?? this.context?.experiment?.baseline));
+    const trial = collectTrial(event.item, event.result, this.options.baselineVariant ?? this.context?.experiment?.baseline);
+    await attachAtif(trial, event.result.trajectory, this.messages);
+    this.trials.set(event.item.id, trial);
     await this.checkpoint();
   }
 
@@ -115,7 +120,7 @@ export class ScopeExperimentReporter implements PlanReporter {
       status,
       finalization: { status: "pending" },
       provenance: {
-        graderContract: "ScopeResult/2.0",
+        graderContract: `ScopeResult/${SCOPE_RESULT_VERSION}`,
         readoutPolicy: READOUT_POLICY_VERSION,
         pricingPolicy: PRICING_POLICY_VERSION,
         pricingSource: "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
@@ -140,7 +145,10 @@ export class ScopeExperimentReporter implements PlanReporter {
       diagnostics: {
         duplicateItemIds: [...this.duplicates].sort(),
         missingItemIds: missingStarted,
-        messages: status === "completed" ? [] : [`Experiment ended with status ${status}`],
+        messages: [
+          ...this.messages,
+          ...(status === "completed" ? [] : [`Experiment ended with status ${status}`]),
+        ],
       },
       profiles: uniqueProfiles([...this.trials.values()]),
       trials: [...this.trials.values()].sort((left, right) => left.itemId.localeCompare(right.itemId)),
@@ -246,7 +254,9 @@ export async function finalizeScopeReadoutFromJsonl(
     );
     const profile = profileById.get(profileId);
     if (!profile) throw new Error(`Manifest has no profile metadata for persisted variant ${record.variant}`);
-    trials.push(collectPersistedTrial(record, profile, sidecarTrialByItemId.get(record.itemId)));
+    const trial = collectPersistedTrial(record, profile, sidecarTrialByItemId.get(record.itemId));
+    await attachAtif(trial, record.trajectory, manifest.diagnostics.messages);
+    trials.push(trial);
   }
   manifest.trials = trials.sort((left, right) => left.itemId.localeCompare(right.itemId));
   manifest.diagnostics.duplicateItemIds = [...duplicates].sort();
@@ -303,8 +313,25 @@ function collectTrial(item: TrialWorkItem, result: TrialResult, baselineVariant?
     ...(scope ? { trajectoryRef: portableTrajectoryReference(scope, result.workspacePath) } : {}),
     artifactRefs: scope?.artifacts.map((reference) => portableArtifactReference(reference, result.workspacePath)) ?? [],
     usage: trajectoryUsage(trajectory),
-    trajectoryEvents: structuredClone(trajectory?.events ?? []),
   };
+}
+
+/**
+ * Converts the trial's trajectory with the grader's conversion function and checks the result against the
+ * hash of the ATIF the grader's judges cited, so the readout's step citations resolve in this copy.
+ */
+async function attachAtif(trial: ScopeReporterTrial, trajectory: unknown, messages: string[]): Promise<void> {
+  if (!trajectory) return;
+  try {
+    trial.atif = await toAtif(trajectory as Trajectory);
+  } catch (error) {
+    messages.push(`Could not convert the trajectory of ${trial.itemId} to ATIF: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const expected = trial.scope?.atifSha256;
+  if (expected && atifSha256(trial.atif) !== expected) {
+    messages.push(`The ATIF trajectory of ${trial.itemId} differs from the one its judges cited; step citations may not resolve`);
+  }
 }
 
 interface PersistedTrialRecord {
@@ -361,7 +388,6 @@ function collectPersistedTrial(
     ...(scope ? { trajectoryRef: portableTrajectoryReference(scope, record.workspacePath) } : {}),
     artifactRefs: scope?.artifacts.map((reference) => portableArtifactReference(reference, record.workspacePath)) ?? [],
     usage: trajectoryUsage(record.trajectory),
-    trajectoryEvents: structuredClone(record.trajectory?.events ?? []),
   };
 }
 
@@ -390,7 +416,7 @@ function extractScope(grade: unknown): ScopeResult | undefined {
   const candidates = [value, ...(Array.isArray(value.details) ? value.details : [])];
   for (const candidate of candidates) {
     const scope = candidate?.metadata?.scope;
-    if (scope?.schemaVersion === "2.0") return scope as ScopeResult;
+    if (scope?.schemaVersion === SCOPE_RESULT_VERSION) return scope as ScopeResult;
   }
   return undefined;
 }

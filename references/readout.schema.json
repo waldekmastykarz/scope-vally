@@ -32,13 +32,13 @@
           "description": "ID of the run that produced this evidence (maps to runs[].id)."
         },
         "stepId": {
-          "type": "string",
-          "description": "Step ID within the trajectory (maps to trajectory steps[].stepId)."
-        },
-        "turnNumber": {
           "type": "integer",
-          "minimum": 0,
-          "description": "Agent turn number where the behavior or evidence was observed."
+          "minimum": 1,
+          "description": "ATIF step_id in the run's trajectory (runs[].trajectoryRef)."
+        },
+        "subagentTrajectoryId": {
+          "type": "string",
+          "description": "trajectory_id of the embedded subagent trajectory (subagent_trajectories[]) that contains stepId. Absent for a step of the root trajectory."
         },
         "criterionName": {
           "type": "string",
@@ -467,7 +467,7 @@
         },
         "trajectoryRef": {
           "type": "string",
-          "description": "Relative path from readout.json to this run's ATIF trajectory.json sidecar."
+          "description": "Relative path from readout.json to this run's ATIF trajectory.json sidecar, with subagent trajectories embedded."
         },
         "trajectoriesUrl": {
           "type": "string",
@@ -667,7 +667,16 @@
         },
         "trajectoryRef": {
           "type": "string",
-          "description": "Step ID or location in the trajectory where the relevant evidence appears."
+          "description": "First workspace file the judge cited, relative to the workspace root."
+        },
+        "stepId": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "ATIF step_id in the run's trajectory (runs[].trajectoryRef)."
+        },
+        "subagentTrajectoryId": {
+          "type": "string",
+          "description": "trajectory_id of the embedded subagent trajectory (subagent_trajectories[]) that contains stepId. Absent for a step of the root trajectory."
         }
       }
     },
@@ -698,10 +707,14 @@
           "type": "string",
           "description": "Quoted or summarized evidence from the trajectory."
         },
-        "turnNumber": {
+        "stepId": {
           "type": "integer",
-          "minimum": 0,
-          "description": "Trajectory step number where this behavior was observed."
+          "minimum": 1,
+          "description": "ATIF step_id in the run's trajectory (runs[].trajectoryRef)."
+        },
+        "subagentTrajectoryId": {
+          "type": "string",
+          "description": "trajectory_id of the embedded subagent trajectory (subagent_trajectories[]) that contains stepId. Absent for a step of the root trajectory."
         }
       }
     },

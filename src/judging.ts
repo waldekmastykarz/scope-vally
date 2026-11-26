@@ -1,37 +1,106 @@
+import type { LlmClient } from "@microsoft/vally";
 import { approveAll, defineTool, type PermissionHandler } from "@github/copilot-sdk";
+import { writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
+import { describeAtifStep, hasAtifStep, type AtifTrajectory } from "./atif.js";
 import type { ScopeGraderConfig } from "./config.js";
 import type {
   ScopeBehaviorObservation,
   ScopeCriterionResult,
   ScopeEvidenceReference,
   ScopeGateResult,
+  ScopeJudgeUsage,
   ScopeRootCause,
 } from "./contract.js";
-import type { PreservedTrajectoryEvidence } from "./evidence.js";
+import type { PreservedTrajectoryEvidence, WorkspaceEvidence } from "./evidence.js";
 import {
   judgeSessionSettings,
   sendJudgePrompt,
   type ScopeJudgeClient,
   type ScopeJudgeOptions,
-  type ScopeJudgeSession,
 } from "./judge-client.js";
+import {
+  EvidenceBudgetExhaustedError,
+  runReadOnlyJudge,
+  type ReadOnlyJudgeOptions,
+} from "./vally-judge.js";
 import type { IsolatedWorkspaceFactory } from "./workspace.js";
 
 const CRITERION_TIMEOUT_MS = 300_000;
 const BEHAVIOR_TIMEOUT_MS = 600_000;
 const EXECUTION_GATE_TIMEOUT_MS = 300_000;
+const CRITERION_ATTEMPTS = 3;
 
-const criterionVerdictSchema = z.object({
-  result: z.enum(["pass", "fail"]),
-  reason: z.string().min(1),
-  evidence: z.array(
-    z.object({
-      path: z.string().optional(),
-      description: z.string().optional(),
-    }),
-  ),
-});
+/** Evidence every read-only judge of one grade can read. */
+export interface JudgeEvidence {
+  /** Judge session working directory; holds only Scope's grading data. */
+  workingDirectory: string;
+  trajectory: PreservedTrajectoryEvidence;
+  workspace: WorkspaceEvidence;
+}
+
+const stepReference = {
+  stepId: z.number().int().positive().optional(),
+  subagentTrajectoryId: z.string().min(1).optional(),
+};
+
+/** Adds an issue for a step citation that doesn't exist in the trial's ATIF trajectory. */
+function refineStep(
+  atif: AtifTrajectory,
+  value: { stepId?: number | undefined; subagentTrajectoryId?: string | undefined },
+  path: (string | number)[],
+  context: z.RefinementCtx,
+): void {
+  if (value.subagentTrajectoryId !== undefined && value.stepId === undefined) {
+    context.addIssue({ code: "custom", path, message: "subagentTrajectoryId requires stepId" });
+    return;
+  }
+  if (value.stepId !== undefined && !hasAtifStep(atif, { stepId: value.stepId, subagentTrajectoryId: value.subagentTrajectoryId })) {
+    context.addIssue({
+      code: "custom",
+      path,
+      message: `The trajectory has no ${describeAtifStep({ stepId: value.stepId, subagentTrajectoryId: value.subagentTrajectoryId })}. Cite an existing ATIF step_id, with the subagent's trajectory_id for a step in an embedded subagent trajectory.`,
+    });
+  }
+}
+
+/** Normalizes a cited workspace path to the index form: relative to the workspace root, with `/` separators. */
+export function normalizeWorkspacePath(path: string, root: string): string {
+  const relativePath = isAbsolute(path) ? relative(root, path) : path;
+  return relativePath.split(sep).join("/").replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function criterionVerdictSchema(evidence: JudgeEvidence) {
+  const files = new Set(evidence.workspace.files);
+  return z.object({
+    result: z.enum(["pass", "fail"]),
+    reason: z.string().min(1),
+    evidence: z.array(z.object({
+      path: z.string().min(1).optional(),
+      ...stepReference,
+      description: z.string().min(1),
+    })),
+  }).superRefine((value, context) => {
+    value.evidence.forEach((item, index) => {
+      if (item.path === undefined && item.stepId === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["evidence", index],
+          message: "Cite a workspace file path, a trajectory stepId, or both",
+        });
+      }
+      if (item.path !== undefined && !files.has(normalizeWorkspacePath(item.path, evidence.workspace.root))) {
+        context.addIssue({
+          code: "custom",
+          path: ["evidence", index, "path"],
+          message: `${item.path} isn't a workspace file. Use a path from the workspace index, relative to the workspace root.`,
+        });
+      }
+      refineStep(evidence.trajectory.atif, item, ["evidence", index], context);
+    });
+  });
+}
 
 const executionGateVerdictSchema = z.object({
   result: z.enum(["pass", "fail", "inapplicable"]),
@@ -47,48 +116,77 @@ const executionGateVerdictSchema = z.object({
   }),
 });
 
-const behaviorSchema = z.object({
-  behaviorObservations: z.array(
-    z.object({
-      behavior: z.enum([
-        "Discovered", "NotDiscovered", "LateDiscovery", "WrongDiscovery", "PartialDiscovery", "CompetingDiscovery",
-        "CorrectInvocation", "MalformedInvocation", "SkippedInvocation", "Timeout",
-        "RoutingFollowed", "RoutingNotFollowed", "WrongSubtoolCalled",
-        "ContentMisused", "ContentIgnored",
-        "CorrectOutcome", "CorrectButInefficient", "PartiallyCorrect", "HallucinatedOutcome", "WrongOutcome", "Blocked",
-        "SuccessfulRecovery", "WrongRecovery", "NoRecovery",
-      ]),
-      category: z.enum(["Discovery", "Invocation", "Delegation", "Consumption", "Execution", "Recovery"]),
-      extensionPointSurface: z.enum([
-        "Skills", "MCPTools", "Instructions", "Documentation", "CLIAPISurface",
-        "ErrorMessages", "AuthDeploymentFlows", "BaseModelKnowledge",
-      ]),
-      sourceArtifact: z.string(),
-      evidence: z.string(),
-      trajectoryId: z.string(),
-      eventIndex: z.number().int().nonnegative(),
-    }),
-  ),
-  rootCauses: z.array(
-    z.object({
-      label: z.string(),
-      section: z.enum(["fix", "create", "constraint"]),
-      source: z.string(),
-      hostAssessment: z.object({
-        status: z.enum(["suitable", "no-suitable-host", "not-applicable"]),
-        artifact: z.string().optional(),
-        rationale: z.string().min(1),
+
+const BEHAVIORS = [
+  "Discovered", "NotDiscovered", "LateDiscovery", "WrongDiscovery", "PartialDiscovery", "CompetingDiscovery",
+  "CorrectInvocation", "MalformedInvocation", "SkippedInvocation", "Timeout",
+  "RoutingFollowed", "RoutingNotFollowed", "WrongSubtoolCalled",
+  "ContentMisused", "ContentIgnored",
+  "CorrectOutcome", "CorrectButInefficient", "PartiallyCorrect", "HallucinatedOutcome", "WrongOutcome", "Blocked",
+  "SuccessfulRecovery", "WrongRecovery", "NoRecovery",
+] as const;
+
+function behaviorSchema(atif: AtifTrajectory) {
+  return z.object({
+    behaviorObservations: z.array(
+      z.object({
+        behavior: z.enum(BEHAVIORS),
+        category: z.enum(["Discovery", "Invocation", "Delegation", "Consumption", "Execution", "Recovery"]),
+        extensionPointSurface: z.enum([
+          "Skills", "MCPTools", "Instructions", "Documentation", "CLIAPISurface",
+          "ErrorMessages", "AuthDeploymentFlows", "BaseModelKnowledge",
+        ]),
+        sourceArtifact: z.string(),
+        evidence: z.string(),
+        stepId: z.number().int().positive(),
+        subagentTrajectoryId: z.string().min(1).optional(),
       }),
-      affectedDimensions: z.array(
-        z.enum(["idiomaticUse", "dependencyCurrency", "configurationCorrectness"]),
-      ),
-      behaviorChain: z.string(),
-      evidence: z.string(),
-      trajectoryId: z.string().optional(),
-      eventIndex: z.number().int().nonnegative().optional(),
-    }),
-  ),
-});
+    ),
+    rootCauses: z.array(
+      z.object({
+        label: z.string(),
+        section: z.enum(["fix", "create", "constraint"]),
+        source: z.string(),
+        hostAssessment: z.object({
+          status: z.enum(["suitable", "no-suitable-host", "not-applicable"]),
+          artifact: z.string().optional(),
+          rationale: z.string().min(1),
+        }),
+        affectedDimensions: z.array(
+          z.enum(["idiomaticUse", "dependencyCurrency", "configurationCorrectness"]),
+        ),
+        behaviorChain: z.string(),
+        evidence: z.string(),
+        ...stepReference,
+      }),
+    ),
+  }).superRefine((value, context) => {
+    value.behaviorObservations.forEach((observation, index) =>
+      refineStep(atif, observation, ["behaviorObservations", index], context));
+    value.rootCauses.forEach((rootCause, index) => {
+      refineStep(atif, rootCause, ["rootCauses", index], context);
+      const expectedSection = rootCause.hostAssessment.status === "suitable"
+        ? "fix"
+        : rootCause.hostAssessment.status === "no-suitable-host"
+          ? "create"
+          : "constraint";
+      if (rootCause.section !== expectedSection) {
+        context.addIssue({
+          code: "custom",
+          path: ["rootCauses", index, "section"],
+          message: `Root cause ${rootCause.label} has section ${rootCause.section}, but its host assessment requires ${expectedSection}`,
+        });
+      }
+      if (rootCause.hostAssessment.status === "suitable" && !rootCause.hostAssessment.artifact) {
+        context.addIssue({
+          code: "custom",
+          path: ["rootCauses", index, "hostAssessment", "artifact"],
+          message: `Root cause ${rootCause.label} identifies a suitable host without naming its artifact`,
+        });
+      }
+    });
+  });
+}
 
 const CRITERION_SYSTEM_PROMPT = `You are a highly sophisticated automated coding agent with expert-level knowledge across many different programming languages and frameworks.
 You will be given a criterion along with the user prompt. Your task is to evaluate the contents of a code project based on the provided criterion and return a binary PASS or FAIL result.
@@ -101,18 +199,18 @@ STEP 1: ANALYZE THE CRITERION
 - Determine what evidence would prove pass or fail
 
 STEP 2: CREATE EVIDENCE COLLECTION PLAN
-- Map each check to specific evidence locations (configuration files, source code, etc.)
-- Determine which tools to use for each piece of evidence
+- Map each check to specific evidence: the final workspace files (configuration, source code, etc.), the trajectory (what the agent did and said, including its final response), and the workspace diff (what the agent changed)
+- Use the workspace index to find workspace files
 
 STEP 3: GATHER EVIDENCE EFFICIENTLY
 - Read complete relevant sections
-- Use filesystem tools to discover and read files
+- Use grep to locate content and view to read it
 - Collect ALL evidence before evaluating
 
 STEP 4: EVALUATE AND RESPOND
 - Apply evidence against the criterion
 - Return a binary result: PASS or FAIL
-- Provide a concise reason with concrete evidence (file paths, line numbers)
+- Provide a concise reason with concrete evidence (file paths, line numbers, trajectory steps)
 
 PASS/FAIL DECISION RULES:
 - Return PASS when clear, concrete evidence fully satisfies the requirement
@@ -120,7 +218,7 @@ PASS/FAIL DECISION RULES:
 
 Call submit_verdict exactly once. Do not reveal or infer verdicts from any other criterion.`;
 
-const BEHAVIOR_PROMPT = `You are an expert at analyzing coding agent behavior from a normalized Vally trajectory.
+const BEHAVIOR_PROMPT = `You are an expert at analyzing coding agent behavior from an ATIF trajectory.
 
 CRITICAL CLASSIFICATION RULE — Discovery vs. Invocation:
 Discovery means an extension point is mentioned or referenced. Invocation means it is used via a function call or file read.
@@ -154,46 +252,56 @@ Suitable-host rules:
 - section must be fix for a suitable host, create for no suitable host, and constraint for not applicable.
 - The presence of an arbitrary extension is not enough to establish a suitable host.
 
-Read trajectory.json and workspace.patch when present. Use the patch to understand the final workspace changes and the trajectory to understand how the agent produced them. The events array is zero-indexed. Every observation must cite the exact trajectoryId and eventIndex containing its evidence. Call submit_behavior exactly once.`;
+Read the trajectory, and the workspace diff when present. Use the diff to understand the final workspace changes and the trajectory to understand how the agent produced them. Subagents run as embedded trajectories in the trajectory's subagent_trajectories array, each with its own trajectory_id and step_id sequence. Every observation must cite the stepId (the ATIF step_id) containing its evidence, plus subagentTrajectoryId when that step is in an embedded subagent trajectory. Call submit_behavior exactly once.`;
+
+function evidenceFileList(evidence: JudgeEvidence, includeWorkspace: boolean): string[] {
+  return [
+    evidence.trajectory.trajectoryPath,
+    ...(evidence.trajectory.patchPath ? [evidence.trajectory.patchPath] : []),
+    ...(includeWorkspace
+      ? [evidence.workspace.indexPath, ...evidence.workspace.files.map((file) => join(evidence.workspace.root, file))]
+      : []),
+  ];
+}
+
+function describeEvidence(evidence: JudgeEvidence, includeWorkspace: boolean): string {
+  return [
+    "Evidence files:",
+    `- Trajectory (ATIF; the agent's full session, including its final response): ${evidence.trajectory.trajectoryPath}`,
+    ...(evidence.trajectory.patchPath ? [`- Workspace diff: ${evidence.trajectory.patchPath}`] : []),
+    ...(includeWorkspace
+      ? [
+        `- Workspace index (every file in the final workspace): ${evidence.workspace.indexPath}`,
+        `- Workspace files: ${evidence.workspace.root}/<path from the index>`,
+      ]
+      : []),
+  ].join("\n");
+}
 
 export async function evaluateCriterion(
-  client: ScopeJudgeClient,
-  workspaceFactory: IsolatedWorkspaceFactory,
+  llm: LlmClient,
+  evidence: JudgeEvidence,
   criterion: ScopeGraderConfig["criteria"][number],
-  model: string,
-  index: number,
   stimulusPrompt: string,
-  sharedInstructions?: string,
-  options: ScopeJudgeOptions = {},
+  sharedInstructions: string | undefined,
+  options: ReadOnlyJudgeOptions,
+  usage: ScopeJudgeUsage,
 ): Promise<ScopeCriterionResult> {
   const shared = sharedInstructions ? `Instructions for every criterion:\n${sharedInstructions}\n\n` : "";
+  const schema = criterionVerdictSchema(evidence);
   let lastError: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    let session: ScopeJudgeSession | undefined;
+  for (let attempt = 1; attempt <= CRITERION_ATTEMPTS; attempt++) {
     try {
-      const workspace = await workspaceFactory.create(`criterion-${index}-${criterion.name}-attempt-${attempt}`);
-      let verdict: z.infer<typeof criterionVerdictSchema> | undefined;
-      const submitVerdict = defineTool("submit_verdict", {
-        description: "Submit the independent binary verdict and concrete evidence for this criterion.",
-        parameters: criterionVerdictSchema,
-        skipPermission: true,
-        handler: validatedHandler(criterionVerdictSchema, (value) => {
-          verdict = value;
-        }),
-      });
-      session = await client.createSession({
-        ...judgeSessionSettings(model, options),
-        onPermissionRequest: approveAll,
-        workingDirectory: workspace,
-        tools: [submitVerdict],
-      });
-      await sendJudgePrompt(
-        session,
-        `${CRITERION_SYSTEM_PROMPT}\n\nUser prompt: ${stimulusPrompt}\n\n${shared}Criterion: ${criterion.name}\nInstructions: ${criterion.instructions}\n\nExamine the workspace and call submit_verdict.`,
-        CRITERION_TIMEOUT_MS,
-        options,
-      );
-      if (!verdict) throw new Error("Criterion judge did not call submit_verdict");
+      const verdict = await runReadOnlyJudge(llm, {
+        systemMessage: CRITERION_SYSTEM_PROMPT,
+        userMessage: `User prompt: ${stimulusPrompt}\n\n${shared}Criterion: ${criterion.name}\nInstructions: ${criterion.instructions}\n\n${describeEvidence(evidence, true)}\n\nCite each piece of evidence as a workspace file path relative to the workspace root, an ATIF stepId (plus subagentTrajectoryId for a step in an embedded subagent trajectory), or both. Call submit_verdict.`,
+        toolName: "submit_verdict",
+        toolDescription: "Submit the independent binary verdict and concrete evidence for this criterion.",
+        schema,
+        workingDirectory: evidence.workingDirectory,
+        evidenceFiles: evidenceFileList(evidence, true),
+        defaultTimeoutMs: CRITERION_TIMEOUT_MS,
+      }, options, usage);
       return {
         name: criterion.name,
         classification: criterion.classification,
@@ -201,25 +309,20 @@ export async function evaluateCriterion(
         reason: verdict.reason,
         evidence: verdict.evidence.map((item) => ({
           kind: "judge" as const,
-          ...(item.path ? { path: item.path } : {}),
-          ...(item.description ? { description: item.description } : {}),
+          ...(item.path ? { path: normalizeWorkspacePath(item.path, evidence.workspace.root) } : {}),
+          ...(item.stepId !== undefined ? { stepId: item.stepId } : {}),
+          ...(item.subagentTrajectoryId ? { subagentTrajectoryId: item.subagentTrajectoryId } : {}),
+          description: item.description,
         })),
       };
     } catch (error) {
-      if (options.signal?.aborted) throw error;
+      // Another attempt can't read more evidence than Vally's maximum budget allows.
+      if (options.signal?.aborted || error instanceof EvidenceBudgetExhaustedError) throw error;
       lastError = error;
-    } finally {
-      if (session) {
-        try {
-          await session.disconnect();
-        } catch {
-          // Session cleanup must not replace a completed verdict or prevent the next attempt.
-        }
-      }
     }
   }
   throw new Error(
-    `Failed to evaluate criterion ${criterion.name} after 3 attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    `Failed to evaluate criterion ${criterion.name} after ${CRITERION_ATTEMPTS} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
   );
 }
 
@@ -295,116 +398,40 @@ export const executionGatePermissions: PermissionHandler = (request, invocation)
     : { kind: "reject", feedback: "Execution gates may only run shell commands and read files." };
 
 export async function analyzeBehavior(
-  client: ScopeJudgeClient,
-  workspaceFactory: IsolatedWorkspaceFactory,
-  evidence: PreservedTrajectoryEvidence,
-  model: string,
+  llm: LlmClient,
+  evidence: JudgeEvidence,
   context: Record<string, unknown>,
-  options: ScopeJudgeOptions = {},
+  options: ReadOnlyJudgeOptions,
+  usage: ScopeJudgeUsage,
 ): Promise<{ behaviorObservations: ScopeBehaviorObservation[]; rootCauses: ScopeRootCause[] }> {
-  const workspace = await workspaceFactory.create("behavior");
-  const { copyFile, writeFile } = await import("node:fs/promises");
-  const { basename, join } = await import("node:path");
-  for (const reference of evidence.references) {
-    if (reference.path && (reference.kind === "trajectory" || reference.kind === "diff")) {
-      await copyFile(reference.path, join(workspace, basename(reference.path)));
-    }
-  }
-  await writeFile(join(workspace, "scope-context.json"), `${JSON.stringify(context, null, 2)}\n`);
+  const contextPath = join(evidence.trajectory.directory, "scope-context.json");
+  await writeFile(contextPath, `${JSON.stringify(context, null, 2)}\n`);
   const behaviorConstraint = describeBehaviorConstraint(context);
-
-  let result: z.infer<typeof behaviorSchema> | undefined;
-  const submitBehavior = defineTool("submit_behavior", {
-    description: "Submit Scope behavior observations and root causes with exact Vally trajectory event identities.",
-    parameters: behaviorSchema,
-    skipPermission: true,
-    handler: validatedHandler(behaviorSchema, (value) => {
-      result = value;
-    }),
-  });
-  const session = await client.createSession({
-    ...judgeSessionSettings(model, options),
-    onPermissionRequest: approveAll,
-    workingDirectory: workspace,
-    tools: [submitBehavior],
-  });
-  try {
-    await sendJudgePrompt(
-      session,
-      `${BEHAVIOR_PROMPT}\n\nThe trajectoryId is ${evidence.trajectory.id}. Run context is in scope-context.json.${behaviorConstraint}`,
-      BEHAVIOR_TIMEOUT_MS,
-      options,
-    );
-    if (!result) throw new Error("Behavior judge did not call submit_behavior");
-    const behaviorObservations = normalizeBehaviorObservations(
-      result.behaviorObservations,
-      behaviorConstraint.length === 0,
-    );
-    if (!behaviorObservations.some((observation) => observation.category === "Execution")) {
-      throw new Error("Behavior judge returned no valid Execution observation");
-    }
-    validateBehaviorReferences(behaviorObservations, evidence);
-    validateRootCauseReferences(result.rootCauses, evidence);
-    validateHostAssessments(result.rootCauses);
-    return {
-      behaviorObservations,
-      rootCauses: result.rootCauses.map((rootCause) => ({
-        label: rootCause.label,
-        section: rootCause.section,
-        source: rootCause.source,
-        hostAssessment: rootCause.hostAssessment,
-        affectedDimensions: rootCause.affectedDimensions,
-        behaviorChain: rootCause.behaviorChain,
-        evidence: rootCause.evidence,
-        ...(rootCause.trajectoryId ? { trajectoryId: rootCause.trajectoryId } : {}),
-        ...(rootCause.eventIndex != null ? { eventIndex: rootCause.eventIndex } : {}),
-      })),
-    };
-  } finally {
-    await session.disconnect();
+  const result = await runReadOnlyJudge(llm, {
+    systemMessage: BEHAVIOR_PROMPT,
+    userMessage: `${describeEvidence(evidence, false)}\n- Run context (instruction, scenario type, gate and criterion results): ${contextPath}${behaviorConstraint}`,
+    toolName: "submit_behavior",
+    toolDescription: "Submit Scope behavior observations and root causes, citing ATIF trajectory steps.",
+    schema: behaviorSchema(evidence.trajectory.atif),
+    workingDirectory: evidence.workingDirectory,
+    evidenceFiles: [...evidenceFileList(evidence, false), contextPath],
+    defaultTimeoutMs: BEHAVIOR_TIMEOUT_MS,
+  }, options, usage);
+  const behaviorObservations = normalizeBehaviorObservations(
+    result.behaviorObservations.map((observation) => withoutUndefined(observation) as ScopeBehaviorObservation),
+    behaviorConstraint.length === 0,
+  );
+  if (!behaviorObservations.some((observation) => observation.category === "Execution")) {
+    throw new Error("Behavior judge returned no valid Execution observation");
   }
+  return {
+    behaviorObservations,
+    rootCauses: result.rootCauses.map((rootCause) => withoutUndefined(rootCause) as ScopeRootCause),
+  };
 }
 
-function validateHostAssessments(rootCauses: Array<{
-  label: string;
-  section: "fix" | "create" | "constraint";
-  hostAssessment: NonNullable<ScopeRootCause["hostAssessment"]>;
-}>): void {
-  for (const rootCause of rootCauses) {
-    const expectedSection = rootCause.hostAssessment.status === "suitable"
-      ? "fix"
-      : rootCause.hostAssessment.status === "no-suitable-host"
-        ? "create"
-        : "constraint";
-    if (rootCause.section !== expectedSection) {
-      throw new Error(
-        `Root cause ${rootCause.label} has section ${rootCause.section}, but host assessment requires ${expectedSection}`,
-      );
-    }
-    if (rootCause.hostAssessment.status === "suitable" && !rootCause.hostAssessment.artifact) {
-      throw new Error(`Root cause ${rootCause.label} identifies a suitable host without naming its artifact`);
-    }
-  }
-}
-
-function validateRootCauseReferences(
-  rootCauses: Array<{ trajectoryId?: string | undefined; eventIndex?: number | undefined }>,
-  evidence: PreservedTrajectoryEvidence,
-): void {
-  for (const rootCause of rootCauses) {
-    if ((rootCause.trajectoryId == null) !== (rootCause.eventIndex == null)) {
-      throw new Error("Behavior judge must provide both trajectoryId and eventIndex for root-cause identity");
-    }
-    if (
-      rootCause.trajectoryId != null &&
-      rootCause.eventIndex != null &&
-      !isValidEventIdentity(rootCause.trajectoryId, rootCause.eventIndex, evidence)
-    ) {
-      throw new Error(
-        `Behavior judge cited unknown root-cause trajectory identity ${rootCause.trajectoryId}:${rootCause.eventIndex}`,
-      );
-    }
-  }
+function withoutUndefined(value: object): object {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
 
 const BEHAVIOR_CATEGORY: Record<string, string> = {
@@ -476,27 +503,6 @@ function describeBehaviorConstraint(context: Record<string, unknown>): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function validateBehaviorReferences(
-  observations: ScopeBehaviorObservation[],
-  evidence: PreservedTrajectoryEvidence,
-): void {
-  for (const observation of observations) {
-    if (!isValidEventIdentity(observation.trajectoryId, observation.eventIndex, evidence)) {
-      throw new Error(
-        `Behavior judge cited unknown trajectory identity ${observation.trajectoryId}:${observation.eventIndex}`,
-      );
-    }
-  }
-}
-
-function isValidEventIdentity(
-  trajectoryId: string,
-  eventIndex: number,
-  evidence: PreservedTrajectoryEvidence,
-): boolean {
-  return trajectoryId === evidence.trajectory.id && eventIndex < evidence.trajectory.events.length;
 }
 
 export function validatedHandler<T extends z.ZodType>(schema: T, accept: (value: z.infer<T>) => void) {

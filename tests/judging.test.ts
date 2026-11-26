@@ -1,6 +1,6 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@github/copilot-sdk", () => ({
   approveAll: vi.fn(),
@@ -9,8 +9,9 @@ vi.mock("@github/copilot-sdk", () => ({
 
 import { approveAll } from "@github/copilot-sdk";
 import type { ScopeGraderConfig } from "../src/config.js";
-import type { ScopeJudgeSession } from "../src/judge-client.js";
-import { analyzeBehavior, evaluateCriterion, evaluateGate } from "../src/judging.js";
+import { indexWorkspace, preserveTrajectory } from "../src/evidence.js";
+import { analyzeBehavior, evaluateCriterion, evaluateGate, type JudgeEvidence } from "../src/judging.js";
+import { emptyJudgeUsage, EvidenceBudgetExhaustedError, MAX_EVIDENCE_BUDGET } from "../src/vally-judge.js";
 
 const roots: string[] = [];
 
@@ -18,200 +19,174 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-describe("criterion judge isolation", () => {
-  beforeEach(() => vi.clearAllMocks());
+function vallyTrajectory(workDir: string) {
+  return {
+    id: "trial-1",
+    stimulus: { name: "create-file", prompt: "Create answer.txt" },
+    events: [
+      { type: "user_message", data: { content: "Create answer.txt" } },
+      {
+        type: "tool_call",
+        data: { toolName: "task", toolCallId: "call-1", arguments: { prompt: "Create it" }, launchedAgentIds: ["worker-1"] },
+      },
+      { type: "assistant_message", agentId: "worker-1", data: { content: "Created answer.txt" } },
+      { type: "tool_result", data: { toolName: "task", toolCallId: "call-1", success: true, result: "Done" } },
+    ],
+    metrics: {
+      tokenUsage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, cacheReadTokens: 0, cacheWriteTokens: 0, callCount: 1 },
+      toolCallCount: 1, turnCount: 1, wallTimeMs: 1, errorCount: 0,
+    },
+    output: "Created answer.txt",
+    workDir,
+    workspacePatch: "diff --git a/answer.txt b/answer.txt\n+ready\n",
+    metadata: { model: "agent", executor: "copilot-sdk", sessionID: "session-1" },
+  };
+}
 
-  it("creates a fresh session and workspace without prior verdicts for every criterion", async () => {
-    const sessionConfigs: Array<Record<string, any>> = [];
-    const prompts: string[] = [];
-    const client = {
-      createSession: vi.fn(async (sessionConfig: Record<string, any>) => {
-        sessionConfigs.push(sessionConfig);
-        return {
-          sendAndWait: async ({ prompt }: { prompt: string }) => {
-            prompts.push(prompt);
-            const tool = sessionConfig.tools[0];
-            await tool.handler({ result: "pass", reason: `secret-${prompts.length}`, evidence: [] });
-            return { data: { content: "" } };
-          },
-          disconnect: vi.fn(),
-        } satisfies ScopeJudgeSession;
-      }),
-    };
-    const workspaceFactory = {
-      create: vi.fn(async (label: string) => `/isolated/${label}`),
-    };
-    const criteria: ScopeGraderConfig["criteria"] = [
-      { name: "one", classification: "prerequisite", instructions: "first" },
-      { name: "two", classification: "idiomaticUse", instructions: "second" },
-    ];
+/** Real evidence: an ATIF trajectory with an embedded subagent, a patch, and an indexed workspace. */
+async function judgeEvidence(): Promise<JudgeEvidence> {
+  const root = join(process.cwd(), ".test-work", crypto.randomUUID());
+  roots.push(root);
+  const workspace = join(root, "workspace");
+  await mkdir(join(workspace, "src"), { recursive: true });
+  await writeFile(join(workspace, "answer.txt"), "ready\n");
+  await writeFile(join(workspace, "src", "index.ts"), "export {};\n");
+  const trajectory = await preserveTrajectory(vallyTrajectory(workspace) as never, root);
+  return {
+    workingDirectory: join(root, "scope"),
+    trajectory,
+    workspace: await indexWorkspace(workspace, join(trajectory.directory, "workspace-index.txt")),
+  };
+}
 
-    await evaluateCriterion(client as never, workspaceFactory as never, criteria[0]!, "judge", 0, "task");
-    await evaluateCriterion(client as never, workspaceFactory as never, criteria[1]!, "judge", 1, "task", "shared rules");
+type JudgeOptions = { tool: { parameters: { safeParse(value: unknown): { success: boolean; data?: unknown } } } } & Record<string, any>;
 
-    expect(client.createSession).toHaveBeenCalledTimes(2);
-    expect(sessionConfigs[0]?.workingDirectory).not.toBe(sessionConfigs[1]?.workingDirectory);
-    expect(prompts[1]).not.toContain("secret-1");
-    expect(prompts[0]).not.toContain("Instructions for every criterion");
-    expect(prompts[1]).toContain("Instructions for every criterion:\nshared rules\n\nCriterion: two\nInstructions: second");
-    expect(sessionConfigs[0]?.tools).not.toBe(sessionConfigs[1]?.tools);
+/** Fake Vally judge client: like Vally, it accepts the first submission that passes the tool schema. */
+function fakeLlm(...submissions: Array<unknown | Error>) {
+  const judge = vi.fn(async (options: JudgeOptions) => {
+    for (const submission of submissions) {
+      if (submission instanceof Error) throw submission;
+      const parsed = options.tool.parameters.safeParse(submission);
+      if (parsed.success) return { args: parsed.data, tokenUsage: { inputTokens: 100, outputTokens: 10, model: "judge" }, latencyMs: 1, remindersUsed: 0 };
+    }
+    throw new Error(`Judge did not invoke ${options.tool.name}`);
+  });
+  return { judge, shutdown: vi.fn() };
+}
+
+const criterion: ScopeGraderConfig["criteria"][number] = { name: "Writes the answer", classification: "prerequisite", instructions: "answer.txt contains ready" };
+
+describe("criterion judge", () => {
+  it("judges each criterion independently from the trajectory, diff, and every workspace file", async () => {
+    const evidence = await judgeEvidence();
+    const llm = fakeLlm({
+      result: "pass",
+      reason: "answer.txt contains ready",
+      evidence: [
+        { path: "answer.txt", stepId: 2, description: "The file and the delegation that wrote it" },
+        { stepId: 1, subagentTrajectoryId: "worker-1", description: "The subagent created the file" },
+        { path: `${evidence.workspace.root}/src/index.ts`, description: "Absolute paths are normalized" },
+      ],
+    });
+    const usage = emptyJudgeUsage();
+
+    const result = await evaluateCriterion(llm as never, evidence, criterion, "Create answer.txt", "shared rules", { model: "judge" }, usage);
+
+    expect(result).toMatchObject({ name: "Writes the answer", state: "passed" });
+    expect(result.evidence).toEqual([
+      { kind: "judge", path: "answer.txt", stepId: 2, description: "The file and the delegation that wrote it" },
+      { kind: "judge", stepId: 1, subagentTrajectoryId: "worker-1", description: "The subagent created the file" },
+      { kind: "judge", path: "src/index.ts", description: "Absolute paths are normalized" },
+    ]);
+    const options = llm.judge.mock.calls[0]![0];
+    expect(options.workspace).toEqual({
+      workingDirectory: evidence.workingDirectory,
+      evidenceFiles: [
+        evidence.trajectory.trajectoryPath,
+        evidence.trajectory.patchPath,
+        evidence.workspace.indexPath,
+        join(evidence.workspace.root, "answer.txt"),
+        join(evidence.workspace.root, "src/index.ts"),
+      ],
+      budget: MAX_EVIDENCE_BUDGET,
+    });
+    expect(options.userMessage).toContain("Instructions for every criterion:\nshared rules\n\nCriterion: Writes the answer");
+    expect(usage).toEqual({ calls: 1, inputTokens: 100, outputTokens: 10 });
   });
 
-  it("rejects malformed verdict arguments so the judge can resubmit in the same session", async () => {
-    const responses: unknown[] = [];
-    const client = {
-      createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
-        sendAndWait: async () => {
-          const tool = sessionConfig.tools[0];
-          responses.push(await tool.handler({ result: "pass", reason: "ok", evidence: "[]" }));
-          responses.push(await tool.handler({ result: "pass", reason: "ok", evidence: [] }));
-          return { data: { content: "" } };
-        },
-        disconnect: vi.fn(),
-      }) satisfies ScopeJudgeSession),
-    };
-    const workspaceFactory = { create: vi.fn(async (label: string) => `/isolated/${label}`) };
-
-    const result = await evaluateCriterion(
-      client as never,
-      workspaceFactory as never,
-      { name: "one", classification: "idiomaticUse", instructions: "verify" },
-      "judge",
-      0,
-      "task",
+  it("rejects citations that don't resolve, so the judge can correct them", async () => {
+    const evidence = await judgeEvidence();
+    const valid = { result: "fail", reason: "missing", evidence: [{ path: "answer.txt", description: "file" }] };
+    const llm = fakeLlm(
+      { ...valid, evidence: [{ path: "missing.txt", description: "file" }] },
+      { ...valid, evidence: [{ stepId: 99, description: "step" }] },
+      { ...valid, evidence: [{ stepId: 1, subagentTrajectoryId: "worker-2", description: "step" }] },
+      { ...valid, evidence: [{ description: "no location" }] },
+      valid,
     );
 
-    expect(responses[0]).toMatchObject({ ok: false });
-    expect(responses[1]).toEqual({ ok: true });
-    expect(result.state).toBe("passed");
-    expect(client.createSession).toHaveBeenCalledOnce();
+    const result = await evaluateCriterion(llm as never, evidence, criterion, "task", undefined, { model: "judge" }, emptyJudgeUsage());
+
+    const schema = llm.judge.mock.calls[0]![0].tool.parameters as any;
+    expect(schema.safeParse({ ...valid, evidence: [{ stepId: 99, description: "step" }] }).error.message).toContain("no step 99");
+    expect(result).toMatchObject({ state: "failed", evidence: [{ path: "answer.txt" }] });
   });
 
-  it("retries a missing verdict up to three times in fresh sessions and workspaces", async () => {
-    let attempt = 0;
-    const client = {
-      createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
-        sendAndWait: async () => {
-          attempt++;
-          if (attempt === 3) {
-            await sessionConfig.tools[0].handler({ result: "pass", reason: "verified", evidence: [] });
-          }
-        },
-        disconnect: vi.fn(),
-      })),
-    };
-    const workspaceFactory = { create: vi.fn(async (label: string) => `/isolated/${label}`) };
-    const criterion: ScopeGraderConfig["criteria"][number] = {
-      name: "retriable",
-      classification: "prerequisite",
-      instructions: "verify",
-    };
+  it("retries a failed judge call up to three times", async () => {
+    const evidence = await judgeEvidence();
+    const unavailable = fakeLlm(new Error("judge unavailable"));
 
-    const result = await evaluateCriterion(
-      client as never,
-      workspaceFactory as never,
-      criterion,
-      "judge",
-      0,
-      "task",
-    );
-
-    expect(result.state).toBe("passed");
-    expect(client.createSession).toHaveBeenCalledTimes(3);
-    expect(workspaceFactory.create).toHaveBeenCalledTimes(3);
-    expect(new Set(workspaceFactory.create.mock.calls.map(([label]) => label)).size).toBe(3);
+    await expect(evaluateCriterion(unavailable as never, evidence, criterion, "task", undefined, { model: "judge" }, emptyJudgeUsage()))
+      .rejects.toThrow("after 3 attempts: judge unavailable");
+    expect(unavailable.judge).toHaveBeenCalledTimes(3);
   });
 
-  it("fails after three unsuccessful criterion attempts", async () => {
-    const client = {
-      createSession: vi.fn(async () => ({ sendAndWait: vi.fn(), disconnect: vi.fn() })),
-    };
-    const criterion: ScopeGraderConfig["criteria"][number] = {
-      name: "unavailable",
-      classification: "prerequisite",
-      instructions: "verify",
-    };
+  it("doesn't retry a judge that exhausted the maximum evidence budget", async () => {
+    const evidence = await judgeEvidence();
+    const llm = { judge: vi.fn(async () => ({
+      args: { result: "pass", reason: "partial", evidence: [] },
+      tokenUsage: { inputTokens: 5, outputTokens: 1, model: "judge" },
+      latencyMs: 1,
+      remindersUsed: 0,
+      evidenceUsage: { toolCalls: 500, chars: 4_000_000, budgetExhausted: true },
+    })), shutdown: vi.fn() };
+    const usage = emptyJudgeUsage();
 
-    await expect(evaluateCriterion(
-      client as never,
-      { create: vi.fn(async (label: string) => `/isolated/${label}`) } as never,
-      criterion,
-      "judge",
-      0,
-      "task",
-    )).rejects.toThrow("after 3 attempts");
-    expect(client.createSession).toHaveBeenCalledTimes(3);
+    await expect(evaluateCriterion(llm as never, evidence, criterion, "task", undefined, { model: "judge" }, usage))
+      .rejects.toBeInstanceOf(EvidenceBudgetExhaustedError);
+    expect(llm.judge).toHaveBeenCalledOnce();
+    expect(usage.calls).toBe(1);
   });
 
-  it("applies Vally reasoning effort and judge timeout to criterion sessions", async () => {
-    const sendAndWait = vi.fn();
-    const client = {
-      createSession: vi.fn(async () => ({ sendAndWait, disconnect: vi.fn() })),
-    };
-
-    await expect(evaluateCriterion(
-      client as never,
-      { create: vi.fn(async (label: string) => `/isolated/${label}`) } as never,
-      { name: "c", classification: "prerequisite", instructions: "verify" },
-      "judge",
-      0,
-      "task",
-      undefined,
-      { reasoningEffort: "max", turnTimeoutMs: 12_000 },
-    )).rejects.toThrow("after 3 attempts");
-
-    expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({ model: "judge", reasoningEffort: "max" }));
-    expect(sendAndWait).toHaveBeenCalledWith(expect.anything(), 12_000);
-  });
-
-  it("omits reasoning effort and keeps Scope's timeout when Vally sets none", async () => {
-    const sendAndWait = vi.fn();
-    const client = {
-      createSession: vi.fn(async () => ({ sendAndWait, disconnect: vi.fn() })),
-    };
-
-    await expect(evaluateCriterion(
-      client as never,
-      { create: vi.fn(async (label: string) => `/isolated/${label}`) } as never,
-      { name: "c", classification: "prerequisite", instructions: "verify" },
-      "judge",
-      0,
-      "task",
-    )).rejects.toThrow();
-
-    expect(client.createSession.mock.calls[0]?.[0]).not.toHaveProperty("reasoningEffort");
-    expect(sendAndWait).toHaveBeenCalledWith(expect.anything(), 300_000);
-  });
-
-  it("aborts the judge session and stops retrying when the scoring budget expires", async () => {
+  it("passes Vally's judge settings and stops retrying once the scoring budget is aborted", async () => {
+    const evidence = await judgeEvidence();
     const controller = new AbortController();
-    const abort = vi.fn(async () => undefined);
-    const disconnect = vi.fn();
-    const client = {
-      createSession: vi.fn(async () => ({
-        sendAndWait: () => {
-          controller.abort(new Error("scoring timeout"));
-          return new Promise(() => undefined);
-        },
-        abort,
-        disconnect,
-      })),
-    };
+    const llm = { judge: vi.fn(async () => {
+      controller.abort(new Error("scoring timeout"));
+      throw new Error("aborted");
+    }), shutdown: vi.fn() };
+    const provider = { baseUrl: "https://judge.example.test", apiKeyEnv: "KEY" };
 
-    await expect(evaluateCriterion(
-      client as never,
-      { create: vi.fn(async (label: string) => `/isolated/${label}`) } as never,
-      { name: "c", classification: "prerequisite", instructions: "verify" },
-      "judge",
-      0,
-      "task",
-      undefined,
-      { signal: controller.signal },
-    )).rejects.toThrow("scoring timeout");
+    await expect(evaluateCriterion(llm as never, evidence, criterion, "task", undefined, {
+      model: "judge", reasoningEffort: "max", provider, turnTimeoutMs: 12_000, signal: controller.signal,
+    }, emptyJudgeUsage())).rejects.toThrow("aborted");
 
-    expect(client.createSession).toHaveBeenCalledOnce();
-    expect(abort).toHaveBeenCalledOnce();
-    expect(disconnect).toHaveBeenCalledOnce();
+    expect(llm.judge).toHaveBeenCalledOnce();
+    expect(llm.judge.mock.calls[0]![0]).toMatchObject({
+      model: "judge", reasoningEffort: "max", provider, timeoutMs: 12_000, signal: controller.signal,
+    });
+  });
+
+  it("uses Scope's criterion timeout and omits unset judge settings", async () => {
+    const evidence = await judgeEvidence();
+    const llm = fakeLlm({ result: "pass", reason: "ok", evidence: [] });
+
+    await evaluateCriterion(llm as never, evidence, criterion, "task", undefined, { model: "judge" }, emptyJudgeUsage());
+
+    const options = llm.judge.mock.calls[0]![0];
+    expect(options.timeoutMs).toBe(300_000);
+    expect(options).not.toHaveProperty("reasoningEffort");
+    expect(options).not.toHaveProperty("provider");
   });
 });
 
@@ -340,96 +315,65 @@ describe("prompted Build gate", () => {
   });
 });
 
-describe("behavior evidence identities", () => {
-  it("accepts evidence tied to a normalized Vally event", async () => {
-    const root = join(process.cwd(), ".test-work", crypto.randomUUID());
-    const workspace = join(root, "workspace");
-    const source = join(root, "trajectory.json");
-    roots.push(root);
-    await mkdir(workspace, { recursive: true });
-    await writeFile(source, "{}\n");
+describe("behavior judge", () => {
+  const observation = {
+    behavior: "CorrectOutcome",
+    category: "Execution",
+    extensionPointSurface: "BaseModelKnowledge",
+    sourceArtifact: "trajectory.json",
+    evidence: "The subagent created the file.",
+    stepId: 1,
+    subagentTrajectoryId: "worker-1",
+  };
+  const rootCause = {
+    label: "MissingUsageExamples",
+    section: "fix",
+    source: "skills/create/SKILL.md",
+    hostAssessment: { status: "suitable", artifact: "skills/create/SKILL.md", rationale: "The skill covers this task" },
+    affectedDimensions: ["idiomaticUse"],
+    behaviorChain: "No example → guessed format",
+    evidence: "The agent guessed the format.",
+    stepId: 2,
+  };
 
-    const client = {
-      createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
-        sendAndWait: async () => {
-          await sessionConfig.tools[0].handler({
-            behaviorObservations: [{
-              behavior: "CorrectOutcome",
-              category: "Execution",
-              extensionPointSurface: "BaseModelKnowledge",
-              sourceArtifact: "trajectory.json",
-              evidence: "The final response reports completion.",
-              trajectoryId: "live-session",
-              eventIndex: 0,
-            }],
-            rootCauses: [],
-          });
-        },
-        disconnect: vi.fn(),
-      })),
-    };
-    const evidence = {
-      trajectory: { id: "live-session", events: [{ type: "assistant_message" }] },
-      references: [{ kind: "trajectory", path: source }],
-    };
+  it("reads only the trajectory, diff, and run context, and accepts steps that exist", async () => {
+    const evidence = await judgeEvidence();
+    const llm = fakeLlm({ behaviorObservations: [observation], rootCauses: [rootCause] });
+    const usage = emptyJudgeUsage();
 
-    const result = await analyzeBehavior(
-      client as never,
-      { create: vi.fn().mockResolvedValue(workspace) } as never,
-      evidence as never,
-      "judge",
-      {},
-    );
+    const result = await analyzeBehavior(llm as never, evidence, { instruction: "task" }, { model: "judge" }, usage);
 
-    expect(result.behaviorObservations[0]).toMatchObject({
-      trajectoryId: "live-session",
-      eventIndex: 0,
-    });
+    expect(result.behaviorObservations).toEqual([observation]);
+    expect(result.rootCauses).toEqual([rootCause]);
+    expect(llm.judge.mock.calls[0]![0].workspace.evidenceFiles).toEqual([
+      evidence.trajectory.trajectoryPath,
+      evidence.trajectory.patchPath,
+      join(evidence.trajectory.directory, "scope-context.json"),
+    ]);
+    expect(usage.calls).toBe(1);
+  });
+
+  it("rejects citations of missing steps and inconsistent host assessments, so the judge can correct them", async () => {
+    const evidence = await judgeEvidence();
+    const llm = fakeLlm({ behaviorObservations: [observation], rootCauses: [] });
+    await analyzeBehavior(llm as never, evidence, {}, { model: "judge" }, emptyJudgeUsage());
+    const schema = llm.judge.mock.calls[0]![0].tool.parameters as any;
+
+    expect(schema.safeParse({ behaviorObservations: [{ ...observation, stepId: 9 }], rootCauses: [] }).error.message)
+      .toContain("no subagent worker-1 step 9");
+    expect(schema.safeParse({ behaviorObservations: [], rootCauses: [{ ...rootCause, section: "create" }] }).error.message)
+      .toContain("host assessment requires fix");
   });
 
   it("rejects a correct execution label when deterministic verification failed", async () => {
-    const root = join(process.cwd(), ".test-work", crypto.randomUUID());
-    const workspace = join(root, "workspace");
-    const source = join(root, "trajectory.json");
-    roots.push(root);
-    await mkdir(workspace, { recursive: true });
-    await writeFile(source, "{}\n");
-    const prompts: string[] = [];
-    const client = {
-      createSession: vi.fn(async (sessionConfig: Record<string, any>) => ({
-        sendAndWait: async ({ prompt }: { prompt: string }) => {
-          prompts.push(prompt);
-          await sessionConfig.tools[0].handler({
-            behaviorObservations: [{
-              behavior: "CorrectOutcome",
-              category: "Execution",
-              extensionPointSurface: "BaseModelKnowledge",
-              sourceArtifact: "trajectory.json",
-              evidence: "Claimed success despite the failed build.",
-              trajectoryId: "failed-session",
-              eventIndex: 0,
-            }],
-            rootCauses: [],
-          });
-        },
-        disconnect: vi.fn(),
-      })),
-    };
+    const evidence = await judgeEvidence();
+    const llm = fakeLlm({ behaviorObservations: [observation], rootCauses: [] });
 
-    await expect(analyzeBehavior(
-      client as never,
-      { create: vi.fn().mockResolvedValue(workspace) } as never,
-      {
-        trajectory: { id: "failed-session", events: [{ type: "assistant_message" }] },
-        references: [{ kind: "trajectory", path: source }],
-      } as never,
-      "judge",
-      {
-        gates: { build: { state: "failed" } },
-        criteria: [{ name: "Select", state: "passed" }],
-      },
-    )).rejects.toThrow("no valid Execution observation");
-    expect(prompts[0]).toContain("CorrectOutcome and CorrectButInefficient are invalid");
-    expect(prompts[0]).toContain("Failed gates: build");
+    await expect(analyzeBehavior(llm as never, evidence, {
+      gates: { build: { state: "failed" } },
+      criteria: [{ name: "Select", state: "passed" }],
+    }, { model: "judge" }, emptyJudgeUsage())).rejects.toThrow("no valid Execution observation");
+    expect(llm.judge.mock.calls[0]![0].userMessage).toContain("CorrectOutcome and CorrectButInefficient are invalid");
+    expect(llm.judge.mock.calls[0]![0].userMessage).toContain("Failed gates: build");
   });
 });

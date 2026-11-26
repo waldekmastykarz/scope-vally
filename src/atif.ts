@@ -16,7 +16,20 @@ export interface AtifStepReference {
  * copy is identical and step citations resolve in the trajectory the readout links to.
  */
 export async function toAtif(trajectory: Trajectory): Promise<AtifTrajectory> {
-  const { trajectory: root, subagentTrajectories } = await convert(JSON.stringify(trajectory), {
+  // atifact copies every other top-level field into extra.vally. Vally rewrites or strips host-specific and
+  // grading-time fields (workDir, diff, workspacePatch, artifactDir, ...) between grading and reporting,
+  // so convert only the fields that describe the agent run, and every copy stays identical.
+  const run = {
+    id: trajectory.id,
+    stimulus: trajectory.stimulus,
+    events: trajectory.events,
+    metrics: trajectory.metrics,
+    output: trajectory.output,
+    metadata: trajectory.metadata,
+    workDir: "",
+    ...(trajectory.endReason ? { endReason: trajectory.endReason } : {}),
+  };
+  const { trajectory: root, subagentTrajectories } = await convert(JSON.stringify(run), {
     format: "vally-json",
     sourceName: trajectory.id,
   });

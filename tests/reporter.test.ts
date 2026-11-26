@@ -318,6 +318,38 @@ describe("ScopeExperimentReporter", () => {
     ]);
   });
 
+  it("uses what Copilot billed for each request and flags costs mixed with list prices", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    const autoItem = item("item-auto", "auto") as any;
+    autoItem.model = "auto";
+    const autoResult = result("item-auto") as any;
+    const billed = {
+      type: "token_usage",
+      data: {
+        model: "gpt-6.1-terra",
+        inputTokens: 10_000,
+        outputTokens: 100,
+        cost: { provider: "github-copilot", unit: "nano-aiu", amount: 700_000_000 },
+      },
+    };
+    autoResult.trajectory.events.push(billed, billed);
+    await reporter.onTrialResult({ item: autoItem, result: autoResult });
+
+    const manifest = reporter.createManifest("completed");
+    const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
+
+    expect(finalized.status).toBe("succeeded");
+    expect(finalized.warnings).toEqual([expect.stringMatching(/^Costs combine what Copilot billed with list prices/)]);
+    const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
+    expect(readout.metadata.costSource).toBe("mixed");
+    const autoProfile = manifest.profiles.find((profile) => profile.model === "auto")!;
+    // 2 × 0.7 AI credits at $0.01 per credit.
+    expect(readout.scorecard.profileResults.find((row: any) => row.profileId === autoProfile.id).avgCostUsd)
+      .toBeCloseTo(0.014, 10);
+  });
+
   it("reads reporter options from .vally.yaml metadata, with explicit options taking precedence", async () => {
     const reporter = new ScopeExperimentReporter({ judgeModel: "env-model" });
     const metadataDirectory = join(testRoot, "from-metadata");

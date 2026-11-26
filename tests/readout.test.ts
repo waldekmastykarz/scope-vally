@@ -235,13 +235,13 @@ describe("Scope readout", () => {
     expect(() => buildReadout(invalid)).toThrow(/Duplicate trial results/);
   });
 
-  it("prices uncached, cached, cache-write, and output tokens from the bundled policy", () => {
+  it("prices uncached, cached, cache-write, and output tokens without charging cache writes as input", () => {
     expect(calculateModelCost("claude-sonnet-5", {
       inputTokens: 1_000,
       outputTokens: 100,
       cacheReadTokens: 100,
       cacheWriteTokens: 50,
-    })).toBeCloseTo(0.002945, 8);
+    })).toBeCloseTo(0.002845, 8);
   });
 
   it("aggregates target-only actions by distinct affected run", async () => {

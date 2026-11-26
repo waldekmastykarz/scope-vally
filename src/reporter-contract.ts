@@ -55,6 +55,8 @@ export interface ScopeReporterTrial {
       outputTokens: number;
       cacheReadTokens: number;
       cacheWriteTokens: number;
+      /** What Copilot billed for the request, in nano-AIU (10^9 nano-AIU = 1 AI credit = $0.01), including discounts. */
+      billedNanoAiu?: number;
     }>;
   };
   /** The trial's ATIF trajectory, converted with the same function the grader uses. */

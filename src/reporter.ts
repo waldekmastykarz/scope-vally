@@ -16,7 +16,7 @@ import { SCOPE_RESULT_VERSION, type ScopeResult } from "./contract.js";
 import { AtifTrajectoryReporter } from "./atif-reporter.js";
 import { GradeResultReporter } from "./grade-result-reporter.js";
 import { generateReadoutNarrative, READOUT_SYNTHESIS_POLICY_VERSION } from "./narrative.js";
-import { pricingPolicySha256, unpricedModels } from "./pricing.js";
+import { combinedCostSource, pricingPolicySha256, unpricedModels } from "./pricing.js";
 import {
   PRICING_POLICY_VERSION,
   READOUT_POLICY_VERSION,
@@ -200,6 +200,9 @@ export async function finalizeScopeReadout(
         .flatMap((trial) => unpricedModels(profile.model, trial.usage)))];
       if (unpriced.length === 0) continue;
       warnings.push(`No pricing for model ${unpriced.join(", ")}; cost for profile ${profile.id} is reported as unavailable`);
+    }
+    if (combinedCostSource(manifest.trials.map((trial) => trial.usage)) === "mixed") {
+      warnings.push("Costs combine what Copilot billed with list prices from pricing.md, which exclude discounts, so cost comparisons between profiles may not be like for like");
     }
     const unownedSources = unownedSourcesWarning(manifest, options.owned);
     if (unownedSources) warnings.push(unownedSources);
@@ -470,6 +473,12 @@ function createProfileId(
   return [evalFilePath, stimulusName, variant, harness, model].map(encodeURIComponent).join("--");
 }
 
+function billedNanoAiu(cost: any): number | undefined {
+  return cost?.unit === "nano-aiu" && typeof cost.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0
+    ? cost.amount
+    : undefined;
+}
+
 function trajectoryUsage(trajectory: any): ScopeReporterTrial["usage"] {
   const usage = trajectory?.metrics?.tokenUsage;
   const calls = (Array.isArray(trajectory?.events) ? trajectory.events : [])
@@ -480,6 +489,7 @@ function trajectoryUsage(trajectory: any): ScopeReporterTrial["usage"] {
       outputTokens: finiteNumber(event.data.outputTokens),
       cacheReadTokens: finiteNumber(event.data.cacheReadTokens),
       cacheWriteTokens: finiteNumber(event.data.cacheWriteTokens),
+      ...(billedNanoAiu(event.data.cost) !== undefined ? { billedNanoAiu: billedNanoAiu(event.data.cost) } : {}),
     }));
   return {
     inputTokens: finiteNumber(usage?.inputTokens),

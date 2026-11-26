@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
 import { countAtifToolCalls, describeAtifStep } from "./atif.js";
 import { isOwnedAsset, ownedAssetList } from "./ownership.js";
-import { usageCost } from "./pricing.js";
+import { combinedCostSource, usageCost } from "./pricing.js";
 import { profileLabels } from "./profile-label.js";
 import type {
   ScopeReporterCriterion,
@@ -204,6 +204,7 @@ function buildMetadata(
       isBaseline: profile.isBaseline,
     })),
     criteria,
+    costSource: combinedCostSource(trials.map((trial) => trial.usage)),
     ...(ownedAssets.length > 0 ? { ownedAssets: [...ownedAssets] } : {}),
   };
 }

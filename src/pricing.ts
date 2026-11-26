@@ -39,25 +39,52 @@ export function modelDisplayName(model: string): string | undefined {
   return rates.find((rate) => rate.model === normalized)?.displayName;
 }
 
-export interface PricedUsage extends TokenUsage {
-  calls?: Array<TokenUsage & { model: string }>;
+export interface PricedCall extends TokenUsage {
+  model: string;
+  billedNanoAiu?: number;
 }
 
-/** Models in the usage that the pricing policy has no rates for. */
+export interface PricedUsage extends TokenUsage {
+  calls?: PricedCall[];
+}
+
+/** Where a trial's cost comes from: what Copilot billed, the pricing policy's list prices, or both. */
+export type CostSource = "billed" | "list" | "mixed";
+
+const USD_PER_NANO_AIU = 0.01 / 1_000_000_000;
+
+/** Models in the usage that the pricing policy has no rates for, among requests without a billed cost. */
 export function unpricedModels(model: string, usage: PricedUsage): string[] {
-  const models = usage.calls?.length ? usage.calls.map((call) => call.model) : [model];
+  const models = usage.calls?.length
+    ? usage.calls.filter((call) => call.billedNanoAiu === undefined).map((call) => call.model)
+    : [model];
   return [...new Set(models.filter((candidate) => !hasModelPricing(candidate)))];
 }
 
 /**
- * USD cost of a trial. Prices each model request at the model that served it, which also selects the
- * long-context tier per request. Without recorded requests, prices the totals at `model`. Returns undefined
- * when any model involved has no rates.
+ * USD cost of a trial. Uses what Copilot billed for each request, which includes discounts such as the one
+ * for auto model selection. A request without a billed cost is priced at the list price of the model that
+ * served it, choosing the long-context tier per request. Without recorded requests, prices the totals at
+ * `model`. Returns undefined when a request can't be priced.
  */
 export function usageCost(model: string, usage: PricedUsage): number | undefined {
   if (unpricedModels(model, usage).length > 0) return undefined;
   if (!usage.calls?.length) return calculateModelCost(model, usage);
-  return usage.calls.reduce((total, call) => total + calculateModelCost(call.model, call), 0);
+  return usage.calls.reduce((total, call) => total + (call.billedNanoAiu !== undefined
+    ? call.billedNanoAiu * USD_PER_NANO_AIU
+    : calculateModelCost(call.model, call)), 0);
+}
+
+/** The combined cost source of several trials. */
+export function combinedCostSource(usages: PricedUsage[]): CostSource {
+  const sources = new Set(usages.map(costSource));
+  return sources.size === 1 ? [...sources][0]! : "mixed";
+}
+
+export function costSource(usage: PricedUsage): CostSource {
+  const billed = usage.calls?.filter((call) => call.billedNanoAiu !== undefined).length ?? 0;
+  if (billed === 0) return "list";
+  return billed === usage.calls!.length ? "billed" : "mixed";
 }
 
 export function calculateModelCost(model: string, usage: TokenUsage): number {
@@ -69,7 +96,8 @@ export function calculateModelCost(model: string, usage: TokenUsage): number {
   const rate = longRate && defaultRate.threshold != null && usage.inputTokens > defaultRate.threshold
     ? longRate
     : defaultRate;
-  const uncachedInput = Math.max(0, usage.inputTokens - usage.cacheReadTokens);
+  // Input tokens include cache reads and cache writes, which are billed at their own rates.
+  const uncachedInput = Math.max(0, usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens);
   return (
     uncachedInput * rate.input +
     usage.cacheReadTokens * rate.cachedInput +

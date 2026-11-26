@@ -116,6 +116,11 @@
           "description": "Evaluation criteria definitions (rubric) used by the LLM judge. Copied from run.criteria[].",
           "items": { "$ref": "#/$defs/criterionDefinition" }
         },
+        "costSource": {
+          "type": "string",
+          "enum": ["billed", "list", "mixed"],
+          "description": "Where costs come from: what Copilot billed for each request, including discounts (billed); list prices from the pricing policy (list); or both (mixed)."
+        },
         "ownedAssets": {
           "type": "array",
           "description": "Assets the experiment owner can change: skill paths, mcp:<server> names, and documentation URL prefixes. Fix actions target only these assets; causes in other assets are reported as constraints.",

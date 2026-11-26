@@ -39,9 +39,25 @@ export function modelDisplayName(model: string): string | undefined {
   return rates.find((rate) => rate.model === normalized)?.displayName;
 }
 
-/** Returns undefined when the pricing policy has no rates for the model. */
-export function tryCalculateModelCost(model: string, usage: TokenUsage): number | undefined {
-  return hasModelPricing(model) ? calculateModelCost(model, usage) : undefined;
+export interface PricedUsage extends TokenUsage {
+  calls?: Array<TokenUsage & { model: string }>;
+}
+
+/** Models in the usage that the pricing policy has no rates for. */
+export function unpricedModels(model: string, usage: PricedUsage): string[] {
+  const models = usage.calls?.length ? usage.calls.map((call) => call.model) : [model];
+  return [...new Set(models.filter((candidate) => !hasModelPricing(candidate)))];
+}
+
+/**
+ * USD cost of a trial. Prices each model request at the model that served it, which also selects the
+ * long-context tier per request. Without recorded requests, prices the totals at `model`. Returns undefined
+ * when any model involved has no rates.
+ */
+export function usageCost(model: string, usage: PricedUsage): number | undefined {
+  if (unpricedModels(model, usage).length > 0) return undefined;
+  if (!usage.calls?.length) return calculateModelCost(model, usage);
+  return usage.calls.reduce((total, call) => total + calculateModelCost(call.model, call), 0);
 }
 
 export function calculateModelCost(model: string, usage: TokenUsage): number {

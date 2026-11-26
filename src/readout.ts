@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
 import { countAtifToolCalls, describeAtifStep } from "./atif.js";
 import { isOwnedAsset, ownedAssetList } from "./ownership.js";
-import { tryCalculateModelCost } from "./pricing.js";
+import { usageCost } from "./pricing.js";
 import { profileLabels } from "./profile-label.js";
 import type {
   ScopeReporterCriterion,
@@ -574,7 +574,7 @@ function mergeText(values: string[]): string {
 
 /** Mean USD cost, undefined for no trials, or null when any trial's model has no pricing. */
 function pricedMean(trials: ScopeReporterTrial[]): number | null | undefined {
-  const costs = trials.map((trial) => tryCalculateModelCost(trial.profile.model, trial.usage));
+  const costs = trials.map((trial) => usageCost(trial.profile.model, trial.usage));
   if (costs.some((cost) => cost === undefined)) return null;
   return mean(costs as number[]);
 }

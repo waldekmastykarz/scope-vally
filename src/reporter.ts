@@ -16,7 +16,7 @@ import { SCOPE_RESULT_VERSION, type ScopeResult } from "./contract.js";
 import { AtifTrajectoryReporter } from "./atif-reporter.js";
 import { GradeResultReporter } from "./grade-result-reporter.js";
 import { generateReadoutNarrative, READOUT_SYNTHESIS_POLICY_VERSION } from "./narrative.js";
-import { hasModelPricing, pricingPolicySha256 } from "./pricing.js";
+import { pricingPolicySha256, unpricedModels } from "./pricing.js";
 import {
   PRICING_POLICY_VERSION,
   READOUT_POLICY_VERSION,
@@ -195,8 +195,11 @@ export async function finalizeScopeReadout(
   try {
     assertCompleteManifest(manifest);
     for (const profile of manifest.profiles) {
-      if (hasModelPricing(profile.model)) continue;
-      warnings.push(`No pricing for model ${profile.model}; cost for profile ${profile.id} is reported as unavailable`);
+      const unpriced = [...new Set(manifest.trials
+        .filter((trial) => trial.profile.id === profile.id)
+        .flatMap((trial) => unpricedModels(profile.model, trial.usage)))];
+      if (unpriced.length === 0) continue;
+      warnings.push(`No pricing for model ${unpriced.join(", ")}; cost for profile ${profile.id} is reported as unavailable`);
     }
     const unownedSources = unownedSourcesWarning(manifest, options.owned);
     if (unownedSources) warnings.push(unownedSources);
@@ -469,12 +472,22 @@ function createProfileId(
 
 function trajectoryUsage(trajectory: any): ScopeReporterTrial["usage"] {
   const usage = trajectory?.metrics?.tokenUsage;
+  const calls = (Array.isArray(trajectory?.events) ? trajectory.events : [])
+    .filter((event: any) => event?.type === "token_usage" && typeof event.data?.model === "string")
+    .map((event: any) => ({
+      model: event.data.model as string,
+      inputTokens: finiteNumber(event.data.inputTokens),
+      outputTokens: finiteNumber(event.data.outputTokens),
+      cacheReadTokens: finiteNumber(event.data.cacheReadTokens),
+      cacheWriteTokens: finiteNumber(event.data.cacheWriteTokens),
+    }));
   return {
     inputTokens: finiteNumber(usage?.inputTokens),
     outputTokens: finiteNumber(usage?.outputTokens),
     cacheReadTokens: finiteNumber(usage?.cacheReadTokens),
     cacheWriteTokens: finiteNumber(usage?.cacheWriteTokens),
     requests: finiteNumber(usage?.callCount),
+    ...(calls.length > 0 ? { calls } : {}),
   };
 }
 

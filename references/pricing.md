@@ -5,7 +5,7 @@ All prices are **per 1 million tokens**, in USD. 1 AI credit = $0.01 USD.
 **Source:** <https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing>
 **Last updated:** 2026-11-26
 
-> Tiered models (with a **Long context** tier) switch tiers based on the **input token count** crossing the listed threshold.
+> Tiered models (with a **Long context** tier) switch tiers based on the **input token count** of each request crossing the listed threshold.
 
 ## OpenAI
 

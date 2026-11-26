@@ -286,6 +286,38 @@ describe("ScopeExperimentReporter", () => {
     );
   });
 
+  it("prices each request at the model that served it, choosing the context tier per request", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    const autoItem = item("item-auto", "auto") as any;
+    autoItem.model = "auto";
+    const autoResult = result("item-auto") as any;
+    const call = (model: string) => ({
+      type: "token_usage",
+      data: { model, inputTokens: 200_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
+    autoResult.trajectory.events.push(call("gpt-6.1-terra"), call("gpt-6.1-terra"));
+    await reporter.onTrialResult({ item: autoItem, result: autoResult });
+
+    const manifest = reporter.createManifest("completed");
+    const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
+
+    expect(finalized).toMatchObject({ status: "succeeded", warnings: [] });
+    const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
+    const autoProfile = manifest.profiles.find((profile) => profile.model === "auto")!;
+    const autoRow = readout.scorecard.profileResults.find((row: any) => row.profileId === autoProfile.id);
+    // Default-tier GPT-6.1 Terra rates: each request is below 272K input tokens, though the trial isn't.
+    expect(autoRow.avgCostUsd).toBeCloseTo(2 * (200_000 * 1 + 1_000 * 5) / 1_000_000, 8);
+
+    const unpriced = structuredClone(manifest);
+    unpriced.trials.find((trial) => trial.profile.id === autoProfile.id)!.usage.calls![1]!.model = "unlisted-model";
+    const withWarning = await finalizeScopeReadout(unpriced, { outputDirectory: testRoot });
+    expect(withWarning.warnings).toEqual([
+      `No pricing for model unlisted-model; cost for profile ${autoProfile.id} is reported as unavailable`,
+    ]);
+  });
+
   it("reads reporter options from .vally.yaml metadata, with explicit options taking precedence", async () => {
     const reporter = new ScopeExperimentReporter({ judgeModel: "env-model" });
     const metadataDirectory = join(testRoot, "from-metadata");

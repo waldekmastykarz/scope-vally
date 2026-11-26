@@ -6,7 +6,7 @@ import { describeAtifStep, hasAtifStep, serializeAtif, type AtifTrajectory } fro
 import { isOwnedAsset, ownedAssetList } from "./ownership.js";
 import { profileLabels } from "./profile-label.js";
 import { emptyJudgeUsage, runReadOnlyJudge } from "./vally-judge.js";
-import { calculateModelCost, hasModelPricing } from "./pricing.js";
+import { usageCost } from "./pricing.js";
 import { findProfile, type ReadoutNarrative } from "./readout.js";
 import type { ScopeReporterManifest, ScopeReporterProfile } from "./reporter-contract.js";
 
@@ -125,9 +125,9 @@ export async function generateReadoutNarrative(
       totalRuns: trials.length,
       selectPassed: selectQualified.length,
       avgTokens: mean(trials.map((trial) => trial.usage.inputTokens + trial.usage.outputTokens)),
-      avgCostUsd: hasModelPricing(profile.model)
-        ? mean(trials.map((trial) => calculateModelCost(profile.model, trial.usage)))
-        : null,
+      avgCostUsd: trials.some((trial) => usageCost(profile.model, trial.usage) === undefined)
+        ? null
+        : mean(trials.map((trial) => usageCost(profile.model, trial.usage)!)),
       gates: Object.fromEntries((["select", "build", "test", "run"] as const).map((name) => {
         const applicable = trials.filter((trial) => trial.scope?.gates[name].state !== "inapplicable");
         return [name, applicable.length === 0 ? "N/A" : {

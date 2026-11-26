@@ -48,6 +48,14 @@ export interface ScopeReporterTrial {
     cacheReadTokens: number;
     cacheWriteTokens: number;
     requests: number;
+    /** Token usage of each model request, with the model that served it, such as the model `auto` routed to. */
+    calls?: Array<{
+      model: string;
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+    }>;
   };
   /** The trial's ATIF trajectory, converted with the same function the grader uses. */
   atif?: AtifTrajectory;

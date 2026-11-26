@@ -10,3 +10,4 @@ metadata:
     owned:
       - mcp:microsoft-learn
       - https://learn.microsoft.com/
+    target_profile: model=gpt-6.1-terra,mcp=with-learn-mcp

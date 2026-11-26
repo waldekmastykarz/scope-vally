@@ -115,6 +115,11 @@
           "type": "array",
           "description": "Evaluation criteria definitions (rubric) used by the LLM judge. Copied from run.criteria[].",
           "items": { "$ref": "#/$defs/criterionDefinition" }
+        },
+        "ownedAssets": {
+          "type": "array",
+          "description": "Assets the experiment owner can change: skill paths, mcp:<server> names, and documentation URL prefixes. Fix actions target only these assets; causes in other assets are reported as constraints.",
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     },

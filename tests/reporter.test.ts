@@ -280,7 +280,8 @@ describe("ScopeExperimentReporter", () => {
     expect(results.find((row: any) => row.profileId === learn.profile.id)).toMatchObject({ avgCostUsd: null, deltaCostUsd: null });
     expect(results.find((row: any) => row.profileId !== learn.profile.id).avgCostUsd).toBeGreaterThan(0);
     const persisted = JSON.parse(await readFile(finalized.manifestPath, "utf8"));
-    expect(persisted.diagnostics.messages).toContain(
+    expect(persisted.diagnostics.messages).toEqual([]);
+    expect(persisted.finalization.warnings).toContain(
       `No pricing for model unpriced-model; cost for profile ${learn.profile.id} is reported as unavailable`,
     );
   });
@@ -336,5 +337,18 @@ describe("ScopeExperimentReporter", () => {
     const manifest = JSON.parse(await readFile(join(testRoot, "scope-readout.manifest.json"), "utf8"));
     expect(manifest.finalization).toMatchObject({ status: "failed", error: "synthesis unavailable" });
     await expect(readFile(join(testRoot, "readout.json"), "utf8")).rejects.toThrow();
+
+    const resynthesized = await finalizeScopeReadout(join(testRoot, "scope-readout.manifest.json"), {
+      outputDirectory: testRoot,
+      owned: ["mcp:learn"],
+    });
+    expect(resynthesized.status).toBe("succeeded");
+    expect(vi.mocked(generateReadoutNarrative)).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ owned: ["mcp:learn"] }),
+    );
+    const rebuilt = JSON.parse(await readFile(join(testRoot, "scope-readout.manifest.json"), "utf8"));
+    expect(rebuilt.finalization.status).toBe("succeeded");
+    expect(rebuilt.diagnostics.messages).not.toContain("synthesis unavailable");
   });
 });

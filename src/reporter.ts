@@ -28,11 +28,12 @@ import {
   type ScopeReporterProfile,
   type ScopeReporterTrial,
 } from "./reporter-contract.js";
+import { unownedSourcesWarning } from "./ownership.js";
 import { assertCompleteManifest, buildReadout, validateReadoutSchema } from "./readout.js";
 import { findFinalTrialDirectories } from "./trial-output.js";
 import { z } from "zod";
 
-const MANIFEST_NAME = "scope-readout.manifest.json";
+export const MANIFEST_NAME = "scope-readout.manifest.json";
 const READOUT_NAME = "readout.json";
 
 export interface ScopeReporterOptions {
@@ -40,6 +41,7 @@ export interface ScopeReporterOptions {
   targetProfileId?: string;
   baselineVariant?: string;
   judgeModel?: string;
+  owned?: string[];
 }
 
 export class ScopeExperimentReporter implements PlanReporter {
@@ -105,6 +107,7 @@ export class ScopeExperimentReporter implements PlanReporter {
       outputDirectory,
       ...(this.options.targetProfileId ? { targetProfileId: this.options.targetProfileId } : {}),
       ...(this.options.judgeModel ? { judgeModel: this.options.judgeModel } : {}),
+      ...(this.options.owned ? { owned: this.options.owned } : {}),
     });
   }
 
@@ -184,13 +187,20 @@ export async function finalizeScopeReadout(
   const manifest = typeof input === "string"
     ? JSON.parse(await readFile(input, "utf8")) as ScopeReporterManifest
     : structuredClone(input);
+  const warnings: string[] = [];
+  const previousError = manifest.finalization?.status === "failed" ? manifest.finalization.error : undefined;
+  if (previousError) {
+    manifest.diagnostics.messages = manifest.diagnostics.messages.filter((message) => message !== previousError);
+  }
   try {
     assertCompleteManifest(manifest);
     for (const profile of manifest.profiles) {
       if (hasModelPricing(profile.model)) continue;
-      const message = `No pricing for model ${profile.model}; cost for profile ${profile.id} is reported as unavailable`;
-      if (!manifest.diagnostics.messages.includes(message)) manifest.diagnostics.messages.push(message);
+      warnings.push(`No pricing for model ${profile.model}; cost for profile ${profile.id} is reported as unavailable`);
     }
+    const unownedSources = unownedSourcesWarning(manifest, options.owned);
+    if (unownedSources) warnings.push(unownedSources);
+    for (const warning of warnings) process.stderr.write(`Scope: ${warning}\n`);
     const synthesisModel = options.judgeModel ?? "claude-opus-4.8";
     manifest.provenance.synthesis = {
       model: synthesisModel,
@@ -200,26 +210,28 @@ export async function finalizeScopeReadout(
       model: synthesisModel,
       workingDirectory: join(options.outputDirectory, "scope-synthesis"),
       ...(options.targetProfileId ? { targetProfileId: options.targetProfileId } : {}),
+      ...(options.owned ? { owned: options.owned } : {}),
     });
     const readout = buildReadout(manifest, {
       ...(options.targetProfileId ? { targetProfileId: options.targetProfileId } : {}),
+      ...(options.owned ? { owned: options.owned } : {}),
       narrative,
     });
     await validateReadoutSchema(readout);
     const readoutPath = join(options.outputDirectory, READOUT_NAME);
     await writeJsonAtomic(readoutPath, readout);
-    manifest.finalization = { status: "succeeded", readoutPath };
+    manifest.finalization = { status: "succeeded", readoutPath, warnings };
     manifest.updatedAt = new Date().toISOString();
     await writeJsonAtomic(manifestPath, manifest);
-    return { status: "succeeded", readoutPath, manifestPath };
+    return { status: "succeeded", readoutPath, manifestPath, warnings };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await rm(join(options.outputDirectory, READOUT_NAME), { force: true });
-    manifest.finalization = { status: "failed", error: message };
+    manifest.finalization = { status: "failed", error: message, warnings };
     manifest.updatedAt = new Date().toISOString();
-    manifest.diagnostics.messages.push(message);
+    if (!manifest.diagnostics.messages.includes(message)) manifest.diagnostics.messages.push(message);
     await writeJsonAtomic(manifestPath, manifest);
-    return { status: "failed", manifestPath, error: message };
+    return { status: "failed", manifestPath, error: message, warnings };
   }
 }
 
@@ -493,9 +505,10 @@ const scopeMetadataSchema = z.object({
   target_profile: z.string().min(1).optional(),
   baseline_variant: z.string().min(1).optional(),
   readout_model: z.string().min(1).optional(),
+  owned: z.array(z.string().min(1)).optional(),
 }).strict();
 
-function optionsFromMetadata(metadata: Record<string, unknown> | undefined): ScopeReporterOptions {
+export function optionsFromMetadata(metadata: Record<string, unknown> | undefined): ScopeReporterOptions {
   if (metadata?.scope === undefined) return {};
   const parsed = scopeMetadataSchema.safeParse(metadata.scope);
   if (!parsed.success) {
@@ -507,10 +520,11 @@ function optionsFromMetadata(metadata: Record<string, unknown> | undefined): Sco
     ...(value.target_profile ? { targetProfileId: value.target_profile } : {}),
     ...(value.baseline_variant ? { baselineVariant: value.baseline_variant } : {}),
     ...(value.readout_model ? { judgeModel: value.readout_model } : {}),
+    ...(value.owned ? { owned: value.owned } : {}),
   };
 }
 
-function optionsFromEnvironment(): ScopeReporterOptions {
+export function optionsFromEnvironment(): ScopeReporterOptions {
   return {
     ...(process.env.SCOPE_READOUT_OUTPUT ? { outputDirectory: resolve(process.env.SCOPE_READOUT_OUTPUT) } : {}),
     ...(process.env.SCOPE_TARGET_PROFILE ? { targetProfileId: process.env.SCOPE_TARGET_PROFILE } : {}),

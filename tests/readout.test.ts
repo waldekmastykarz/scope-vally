@@ -289,6 +289,33 @@ describe("Scope readout", () => {
     expect(run.results.behaviorObservations[0]).not.toHaveProperty("turnNumber");
   });
 
+  it("reports a fix cause outside the configured ownership list as a constraint", async () => {
+    const bare = profile("bare", true);
+    const extension = profile("learn", false);
+    const failed = trial("learn", extension, "passed", 1_000, "failed");
+    failed.scope!.rootCauses = [{
+      label: "OutdatedSample",
+      section: "fix",
+      source: "https://github.com/panva/jose/blob/main/docs/jwks.md",
+      affectedDimensions: ["idiomaticUse"],
+      behaviorChain: "The agent copied an outdated sample.",
+      evidence: "The fetched page used a deprecated API.",
+      stepId: 1,
+    }];
+    const input = manifest([trial("bare", bare, "passed", 1_000), failed]);
+
+    const owned = buildReadout(input, { targetProfileId: extension.id, owned: ["learn", "https://learn.microsoft.com/"] }) as any;
+    await expect(validateReadoutSchema(owned)).resolves.toBeUndefined();
+    expect(owned.metadata.ownedAssets).toEqual(["learn", "https://learn.microsoft.com/"]);
+    expect(owned.actionList.fix).toEqual([]);
+    expect(owned.actionList.constraints[0].description)
+      .toContain("Lies in https://github.com/panva/jose/blob/main/docs/jwks.md, which isn't owned.");
+
+    const unrestricted = buildReadout(input, { targetProfileId: extension.id }) as any;
+    expect(unrestricted.metadata).not.toHaveProperty("ownedAssets");
+    expect(unrestricted.actionList.fix).toHaveLength(1);
+  });
+
   it("compares profiles that differ by model and selects the target by profile name", async () => {
     const modelProfile = (name: string, model: string, isBaseline: boolean): ScopeReporterProfile => ({
       ...profile(`eval.yaml--task--${name}--copilot-sdk--${model}`, isBaseline),

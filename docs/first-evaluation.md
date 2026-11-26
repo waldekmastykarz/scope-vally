@@ -527,6 +527,10 @@ metadata:
   scope:
     readout_output: results/scope
     readout_model: gpt-6.1-terra
+    owned:
+      - skills/entra-auth
+      - mcp:microsoft-learn
+      - https://learn.microsoft.com/en-us/entra/
 ```
 
 | `metadata.scope` key | Variable | Purpose |
@@ -535,12 +539,27 @@ metadata:
 | `target_profile` | `SCOPE_TARGET_PROFILE` | The profile to diagnose when an experiment has more than one non-baseline profile |
 | `readout_output` | `SCOPE_READOUT_OUTPUT` | Persists collection checkpoints during the run |
 | `readout_model` | `SCOPE_READOUT_MODEL` | Model used to synthesize findings and diagnosis |
+| `owned` | — | Assets you can change, so the readout recommends fixes only for them |
 
 An unknown or invalid `metadata.scope` key fails finalization, and the manifest records the reason.
 
-Profiles can use different models, so one experiment can also compare models. Each profile's cost is priced at that profile's model. If [pricing.md](../references/pricing.md) has no rates for a model, that profile's `avgCostUsd` and any cost delta involving it are `null`, and the manifest's `diagnostics.messages` names the model. The manifest records Vally's run ID and the experiment's name, baseline, and `vary` axes for provenance.
+List in `owned` the assets whose improvements you want: skill paths, MCP servers as `mcp:<server name>`, and URL prefixes of documentation you maintain. Documentation doesn't need to be part of any profile. When `owned` is set, every fix in the readout targets an owned asset or a location inside one, such as a file in a skill or a page under a URL prefix. A root cause in any other asset, such as a third-party library's docs, is reported as a constraint that names it. The readout lists the assets in `metadata.ownedAssets`. Without `owned`, fixes can target any artifact.
 
-To regenerate a readout from saved results without rerunning the agent or grader:
+When `owned` is set, Scope also warns about the documentation the agents read that isn't on the list, grouped by URL prefix with the number of runs that read it. Use it to find pages you own but haven't listed. Scope counts the URLs that agents passed to tools such as `web_fetch` or an MCP server's fetch tool, and ignores loopback addresses.
+
+Profiles can use different models, so one experiment can also compare models. Each profile's cost is priced at that profile's model. If [pricing.md](../references/pricing.md) has no rates for a model, that profile's `avgCostUsd` and any cost delta involving it are `null`, and a warning names the model. The manifest records Vally's run ID and the experiment's name, baseline, and `vary` axes for provenance.
+
+Scope prints warnings to stderr as `Scope: …` lines and records them in the manifest's `finalization.warnings`.
+
+To regenerate a readout after you change `owned`, `target_profile`, or `readout_model`, run this from the directory that contains `.vally.yaml`, passing the folder with `scope-readout.manifest.json`:
+
+```sh
+npx scope-vally readout vally-experiment-results/<timestamp>
+```
+
+It reruns only the readout synthesis, replaces `readout.json` and the warnings in that folder, and exits with `1` if finalization fails. `SCOPE_*` environment variables override `.vally.yaml` as they do during a run.
+
+To rebuild the manifest from Vally's persisted results first, for example after an interrupted run:
 
 ```ts
 import { finalizeScopeReadoutFromJsonl } from "scope-vally";

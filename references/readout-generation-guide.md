@@ -373,6 +373,8 @@ One run may contain several root-cause records in the same group, but it contrib
 | `"create"` | `actionList.create[]` | priority, gap, runs, whatToBuild |
 | `"constraint"` | `actionList.constraints[]` | priority, rootCause, runs, description, affected |
 
+When `metadata.ownedAssets` is present, every fix item's `fixTarget` must start with an owned asset, optionally followed by a more specific location. Report a `"fix"` root cause whose target isn't owned as a constraint whose description names that target.
+
 ### Populating fix items
 
 For each fix root cause group:

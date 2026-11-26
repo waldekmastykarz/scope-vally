@@ -62,6 +62,8 @@ export interface ScopeReporterManifest {
     status: "pending" | "succeeded" | "failed";
     readoutPath?: string;
     error?: string;
+    /** Recomputed on every finalization, so regenerating a readout replaces them. */
+    warnings?: string[];
   };
   provenance: {
     graderContract: string;
@@ -92,6 +94,8 @@ export interface ScopeFinalizeOptions {
   outputDirectory: string;
   targetProfileId?: string;
   judgeModel?: string;
+  /** Assets the readout may recommend changes to: skill paths, `mcp:<server>` names, and URL prefixes. */
+  owned?: string[];
 }
 
 export interface ScopeFinalizationResult {
@@ -99,4 +103,5 @@ export interface ScopeFinalizationResult {
   readoutPath?: string;
   manifestPath: string;
   error?: string;
+  warnings: string[];
 }

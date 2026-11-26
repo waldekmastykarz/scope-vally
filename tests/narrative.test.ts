@@ -150,4 +150,30 @@ describe("generateReadoutNarrative", () => {
     expect(schema.safeParse(withConstraint(1)).success).toBe(true);
     expect(schema.safeParse(withConstraint(2)).error.message).toContain("Run target-run has no trajectory step 2");
   });
+
+  it("rejects fix actions that target an asset outside the configured ownership list", async () => {
+    let schema: any;
+    await generateReadoutNarrative(manifest(), {
+      model: "judge",
+      workingDirectory,
+      owned: ["mcp:learn", "https://learn.microsoft.com/"],
+      llmClientFactory: async () => ({
+        judge: async (options: any) => {
+          schema = options.tool.parameters;
+          expect(options.userMessage).toContain('"ownedAssets": [\n    "mcp:learn"');
+          return { args: narrative, latencyMs: 1, remindersUsed: 0 };
+        },
+        shutdown: vi.fn(),
+      }) as never,
+    });
+
+    const withFix = (fixTarget: string) => ({
+      ...narrative,
+      actions: { ...narrative.actions, fix: [{ ...constraint(1), affected: undefined, fixTarget }] },
+    });
+    expect(schema.safeParse(withFix("mcp:learn search tool description")).success).toBe(true);
+    expect(schema.safeParse(withFix("https://Learn.microsoft.com/en-us/entra/identity-platform/access-tokens")).success).toBe(true);
+    expect(schema.safeParse(withFix("mcp:learning")).error.message).toContain("mcp:learning isn't an owned asset");
+    expect(schema.safeParse(withFix("https://github.com/panva/jose")).success).toBe(false);
+  });
 });

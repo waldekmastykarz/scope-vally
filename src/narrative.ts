@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { describeAtifStep, hasAtifStep, serializeAtif, type AtifTrajectory } from "./atif.js";
+import { isOwnedAsset, ownedAssetList } from "./ownership.js";
 import { emptyJudgeUsage, runReadOnlyJudge } from "./vally-judge.js";
 import { calculateModelCost, hasModelPricing } from "./pricing.js";
 import { findProfile, type ReadoutNarrative } from "./readout.js";
@@ -58,8 +59,19 @@ const narrativeObjectSchema = z.object({
 });
 
 /** Rejects action evidence that cites a step missing from that run's ATIF trajectory, so the judge can correct it. */
-function narrativeSchema(atifByRunId: Map<string, AtifTrajectory>) {
+function narrativeSchema(atifByRunId: Map<string, AtifTrajectory>, owned: readonly string[]) {
   return narrativeObjectSchema.superRefine((value, context) => {
+    if (owned.length > 0) {
+      value.actions.fix.forEach((action, index) => {
+        if (!isOwnedAsset(action.fixTarget, owned)) {
+          context.addIssue({
+            code: "custom",
+            path: ["actions", "fix", index, "fixTarget"],
+            message: `${action.fixTarget} isn't an owned asset. A fix must target one of ownedAssets; report a cause in another asset as a constraint.`,
+          });
+        }
+      });
+    }
     for (const section of ["fix", "create", "constraints"] as const) {
       value.actions[section].forEach((action, actionIndex) => {
         action.evidence.forEach((item, evidenceIndex) => {
@@ -86,6 +98,8 @@ function narrativeSchema(atifByRunId: Map<string, AtifTrajectory>) {
 
 export interface NarrativeGenerationOptions {
   model: string;
+  /** Assets the experiment owner can change; when set, fix actions may target only these assets. */
+  owned?: string[];
   workingDirectory: string;
   targetProfileId?: string;
   llmClientFactory?: () => Promise<LlmClient>;
@@ -96,6 +110,7 @@ export async function generateReadoutNarrative(
   options: NarrativeGenerationOptions,
 ): Promise<ReadoutNarrative> {
   const target = selectTarget(manifest.profiles, options.targetProfileId);
+  const ownedAssets = ownedAssetList(options.owned);
   const baseline = manifest.profiles.find((profile) => profile.isBaseline) ?? manifest.profiles[0]!;
   const targetTrials = manifest.trials.filter((trial) => trial.profile.id === target.id);
   const profileAggregates = manifest.profiles.map((profile) => {
@@ -142,6 +157,7 @@ export async function generateReadoutNarrative(
     })),
     baselineProfileId: baseline.id,
     targetProfileId: target.id,
+    ownedAssets,
     targetRunCount: targetTrials.length,
     deterministicAggregates: profileAggregates,
     targetComparisons: targetAggregate?.criteria.map((criterion) => {
@@ -190,7 +206,7 @@ export async function generateReadoutNarrative(
       userMessage: JSON.stringify(payload, null, 2),
       toolName: "submit_scope_readout_narrative",
       toolDescription: "Submit Scope readout prose and target-profile interventions.",
-      schema: narrativeSchema(atifByRunId),
+      schema: narrativeSchema(atifByRunId, ownedAssets),
       workingDirectory: options.workingDirectory,
       evidenceFiles: [
         ...trialFiles.map(({ file }) => join(options.workingDirectory, file)),
@@ -220,6 +236,7 @@ Hard constraints:
 - Cover every non-prerequisite target criterion below 100% in an action or evidence-backed constraint. Include the exact criterion name in that item.
 - Do not emit actions for criteria at 100%.
 - When target root causes do not explain a failed criterion, inspect that target run's behaviors, ATIF trajectory, artifact references, and criterion evidence to derive an evidence-backed behavior chain and root cause.
+- When ownedAssets isn't empty, it lists what the experiment owner can change: skill paths, mcp:<server> names, and URL prefixes of documentation. Every fix action's fixTarget must then start with an owned asset, optionally followed by a more specific location, such as a file in an owned skill or a page under an owned URL. When a root cause lies in an asset that isn't owned, report it as a constraint that names that asset; never propose a fix for it.
 - Extend a relevant existing target artifact before proposing a new one. Use create only when evidence shows no suitable host exists.
 - Every create item must explain in rationale why the target's existing artifacts are unsuitable.
 - Treat StaleTrainingData as a condition an extension may mitigate. Route it to a target artifact fix or a create action unless supplied evidence proves authored content cannot mitigate it.

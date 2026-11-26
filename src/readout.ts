@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
 import { countAtifToolCalls, describeAtifStep } from "./atif.js";
+import { isOwnedAsset, ownedAssetList } from "./ownership.js";
 import { tryCalculateModelCost } from "./pricing.js";
 import type {
   ScopeReporterCriterion,
@@ -36,6 +37,8 @@ export interface ReadoutNarrative {
 export interface ReadoutBuildOptions {
   targetProfileId?: string;
   narrative?: ReadoutNarrative;
+  /** Assets the experiment owner can change; when set, fix actions may target only these assets. */
+  owned?: string[];
 }
 
 export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBuildOptions = {}): Record<string, unknown> {
@@ -62,11 +65,12 @@ export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBu
     profile.id === baseline.id ? undefined : profileTrials.get(baseline.id),
     criteria,
   ));
-  const deterministicActions = aggregateActions(profileTrials.get(target.id) ?? [], criteria);
+  const ownedAssets = ownedAssetList(options.owned);
+  const deterministicActions = aggregateActions(profileTrials.get(target.id) ?? [], criteria, ownedAssets);
   const narrative = options.narrative ?? deterministicNarrative(profiles, profileResults, target, baseline, deterministicActions);
   const actions = normalizeActionArithmetic(narrative.actions, profileTrials.get(target.id) ?? [], criteria);
   const readout = {
-    metadata: buildMetadata(manifest.createdAt, groupTrialsValue, profiles, baseline, criteria),
+    metadata: buildMetadata(manifest.createdAt, groupTrialsValue, profiles, baseline, criteria, ownedAssets),
     scorecard: {
       keyFinding: narrative.keyFinding,
       criteriaAnalysis: narrative.criteriaAnalysis,
@@ -100,6 +104,7 @@ export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBu
   };
   validateReadout(readout);
   validateActionCoverage(readout, target, profileTrials.get(target.id) ?? [], criteria);
+  validateFixOwnership(readout, ownedAssets);
   return readout;
 }
 
@@ -174,6 +179,7 @@ function buildMetadata(
   profiles: ScopeReporterProfile[],
   baseline: ScopeReporterProfile,
   criteria: ScopeReporterCriterion[],
+  ownedAssets: readonly string[],
 ): Record<string, unknown> {
   const first = trials[0]!;
   const counts = new Set(profiles.map((profile) => trials.filter((trial) => trial.profile.id === profile.id).length));
@@ -195,6 +201,7 @@ function buildMetadata(
       isBaseline: profile.isBaseline,
     })),
     criteria,
+    ...(ownedAssets.length > 0 ? { ownedAssets: [...ownedAssets] } : {}),
   };
 }
 
@@ -409,9 +416,20 @@ function validateActionCoverage(
   }
 }
 
+/** A fix must target an asset the owner can change; causes in other assets belong in constraints. */
+function validateFixOwnership(readout: Record<string, any>, ownedAssets: readonly string[]): void {
+  if (ownedAssets.length === 0) return;
+  for (const action of readout.actionList.fix ?? []) {
+    if (!isOwnedAsset(String(action.fixTarget), ownedAssets)) {
+      throw new Error(`Fix action targets ${action.fixTarget}, which isn't an owned asset`);
+    }
+  }
+}
+
 function aggregateActions(
   targetTrials: ScopeReporterTrial[],
   criteria: ScopeReporterCriterion[],
+  ownedAssets: readonly string[],
 ): ReadoutNarrative["actions"] {
   const unresolvedDimensions = new Set(criteria.filter((criterion) => {
     if (criterion.classification === "prerequisite") return false;
@@ -447,13 +465,15 @@ function aggregateActions(
         `Create action ${first.rootCause.label} lacks an explicit no-suitable-host assessment`,
       );
     }
-    if (first.rootCause.section === "fix") {
+    const fixTarget = normalizeSource(hostAssessment?.artifact ?? first.rootCause.source);
+    const ownedFix = ownedAssets.length === 0 || isOwnedAsset(fixTarget, ownedAssets);
+    if (first.rootCause.section === "fix" && ownedFix) {
       actions.fix.push({
         priority: index + 1,
         rootCause: first.rootCause.label,
         runs,
         description: `${mergeText(entries.map(({ rootCause }) => rootCause.behaviorChain))}${criterionContext}`,
-        fixTarget: normalizeSource(hostAssessment?.artifact ?? first.rootCause.source),
+        fixTarget,
         ownership: "in_profile",
         evidence,
       });
@@ -467,11 +487,12 @@ function aggregateActions(
         evidence,
       });
     } else {
+      const unowned = first.rootCause.section === "fix" ? ` Lies in ${fixTarget}, which isn't owned.` : "";
       actions.constraints.push({
         priority: index + 1,
         rootCause: first.rootCause.label,
         runs,
-        description: `${mergeText(entries.map(({ rootCause }) => rootCause.behaviorChain))}${criterionContext}`,
+        description: `${mergeText(entries.map(({ rootCause }) => rootCause.behaviorChain))}${criterionContext}${unowned}`,
         affected: [...new Set(entries.flatMap(({ rootCause }) => rootCause.affectedDimensions))].join(", "),
         evidence,
       });

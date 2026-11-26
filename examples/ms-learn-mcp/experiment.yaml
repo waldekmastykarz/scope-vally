@@ -1,0 +1,14 @@
+name: ms-learn-mcp-impact
+evals: ["eval.yaml"]
+vary: ["/environment/mcpServers"]
+baseline: bare
+variants:
+  bare:
+    environment:
+      mcpServers: {}
+  with-learn-mcp:
+    environment:
+      mcpServers:
+        microsoft-learn:
+          type: http
+          url: https://learn.microsoft.com/api/mcp

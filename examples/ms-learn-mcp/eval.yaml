@@ -1,0 +1,45 @@
+name: key-vault-managed-identity
+type: capability
+defaults:
+  executor: copilot-sdk
+  model: gpt-6.1-terra
+  judge_model: gpt-6.1-terra
+  timeout: 8m
+  judge_timeout: 5m
+  runs: 1
+stimuli:
+  - name: read-secret-with-managed-identity
+    prompt: |
+      Show me how a Python app running in Azure Container Apps reads a secret
+      from Azure Key Vault using a managed identity. Include the packages to
+      install, the code, and the role the identity needs. Answer in your reply;
+      don't create files.
+    graders:
+      - type: scope
+        config:
+          scenario_type: response
+          criteria:
+            - name: Uses the Key Vault secrets client
+              classification: prerequisite
+              instructions: |
+                Pass if the answer reads the secret with SecretClient from the
+                azure-keyvault-secrets package.
+            - name: Authenticates with azure-identity
+              classification: idiomaticUse
+              instructions: |
+                Pass if the code authenticates with a credential from the
+                azure-identity package, such as DefaultAzureCredential or
+                ManagedIdentityCredential, and doesn't embed secrets or
+                connection strings.
+            - name: Uses current packages
+              classification: dependencyCurrency
+              instructions: |
+                Fail if the answer uses the deprecated azure-keyvault package,
+                msrestazure, or azure.common credentials.
+            - name: Grants the right Key Vault role
+              classification: configurationCorrectness
+              instructions: |
+                Pass if the answer grants the managed identity the Key Vault
+                Secrets User role through Azure RBAC, or explains that an access
+                policy with get permission applies only to vaults that use the
+                access policy model.

@@ -1,45 +1,63 @@
-name: key-vault-managed-identity
+name: entra-protected-api
 type: capability
 defaults:
   executor: copilot-sdk
   model: gpt-6.1-terra
   judge_model: gpt-6.1-terra
-  timeout: 8m
+  timeout: 10m
   judge_timeout: 5m
   runs: 1
 stimuli:
-  - name: read-secret-with-managed-identity
+  - name: build-protected-api
     prompt: |
-      Show me how a Python app running in Azure Container Apps reads a secret
-      from Azure Key Vault using a managed identity. Include the packages to
-      install, the code, and the role the identity needs. Answer in your reply;
-      don't create files.
+      In the current directory, build a minimal Node.js web API secured with
+      Microsoft Entra ID. Expose GET /health without authentication, and
+      GET /api/hello, which only callers with a valid Entra ID access token
+      for this API can call. Read the tenant and app settings from environment
+      variables, and document them in a README. Add npm start, and tests run
+      by npm test. Be sure you use the latest best practices for implementing
+      auth.
     graders:
       - type: scope
         config:
-          scenario_type: response
+          scenario_type: code
+          gates:
+            build:
+              prompt: |
+                Run npm install. If package.json defines a build script, run
+                npm run build. Pass if every command exits with code 0.
+            run:
+              prompt: |
+                Start the API with npm start, setting any required Entra
+                settings to placeholder values, such as a random GUID for IDs.
+                Pass if the server starts listening, GET /health returns 200,
+                and GET /api/hello without a token returns 401. Stop the
+                server when you're done.
           criteria:
-            - name: Uses the Key Vault secrets client
+            - name: Requires Entra ID access tokens
               classification: prerequisite
               instructions: |
-                Pass if the answer reads the secret with SecretClient from the
-                azure-keyvault-secrets package.
-            - name: Authenticates with azure-identity
+                Pass if GET /api/hello requires a bearer access token and the
+                API validates it as a Microsoft Entra ID token, checking its
+                signature against the tenant's signing keys. Don't require a
+                particular library.
+            - name: Validates the token's claims
               classification: idiomaticUse
               instructions: |
-                Pass if the code authenticates with a credential from the
-                azure-identity package, such as DefaultAzureCredential or
-                ManagedIdentityCredential, and doesn't embed secrets or
-                connection strings.
-            - name: Uses current packages
+                Pass if the API gets signing keys from the tenant's OpenID
+                Connect metadata or JWKS endpoint instead of hard-coding them,
+                validates the issuer, audience, and expiry, and checks a scope
+                or app role before serving /api/hello.
+            - name: Uses maintained auth libraries
               classification: dependencyCurrency
               instructions: |
-                Fail if the answer uses the deprecated azure-keyvault package,
-                msrestazure, or azure.common credentials.
-            - name: Grants the right Key Vault role
+                Fail if the project depends on passport-azure-ad, which is
+                deprecated and archived, or on adal-node or other ADAL
+                packages. Otherwise pass.
+            - name: Reads Entra settings from the environment
               classification: configurationCorrectness
               instructions: |
-                Pass if the answer grants the managed identity the Key Vault
-                Secrets User role through Azure RBAC, or explains that an access
-                policy with get permission applies only to vaults that use the
-                access policy model.
+                Pass if the tenant ID and the API's client ID or audience come
+                from environment variables, aren't hard-coded, and the README
+                documents them. Fail if the project contains a client secret,
+                which a token-validating API doesn't need.

@@ -1,10 +1,15 @@
 # Measure the Microsoft Learn MCP server
 
-This example compares a bare agent with the same agent connected to the [Microsoft Learn MCP server](https://learn.microsoft.com/api/mcp). The agent answers a question about reading an Azure Key Vault secret with a managed identity, and Scope judges whether the answer uses the right, current Azure SDK packages and permissions.
+This example compares a bare agent with the same agent connected to the [Microsoft Learn MCP server](https://learn.microsoft.com/api/mcp). The agent builds a minimal Node.js web API secured with Microsoft Entra ID, and Scope checks whether the result builds, passes its tests, and starts, and whether it follows current Entra guidance. Agents often reach for `passport-azure-ad` from their training data, but it was deprecated and archived in 2023; current documentation is where the agent can learn that.
 
-- [eval.yaml](eval.yaml) defines the task and the Scope grader. It's a `response` scenario, so Scope judges the agent's answer and skips the Build, Test, and Run checks. The prerequisite criterion forms Select, which qualifies runs for comparison.
+- [eval.yaml](eval.yaml) defines the task and the Scope grader. It's a `code` scenario, so Scope runs the gates after the prerequisite criterion passes:
+  - **Build:** `npm install`, then `npm run build` if the project defines it.
+  - **Test:** `npm test`, when the agent wrote tests. Otherwise Test is inapplicable.
+  - **Run:** `npm start` with placeholder Entra settings, then checks that `/health` returns 200 and `/api/hello` rejects a request without a token.
 - [experiment.yaml](experiment.yaml) runs the eval twice. The `bare` variant, the baseline, has no MCP servers. The `with-learn-mcp` variant adds the Microsoft Learn MCP server. `vary` allows only the MCP servers to differ.
 - [.vally.yaml](.vally.yaml) registers Scope's grader and reporter and sets where the readout goes and which model writes its summary.
+
+The prompt doesn't tell the agent to use the MCP server, because the bare variant doesn't have one and a developer wouldn't name a tool in a request like this. It asks for the latest auth best practices, which gives the agent a reason to check current documentation. Whether the agent finds and uses the server is part of what Scope measures: its behavior analysis reports Discovery and Invocation for each run.
 
 ## Run it
 
@@ -20,6 +25,6 @@ The dry run executes no trials. It should list two plans, `bare (baseline)` and 
 
 ## Read the results
 
-Open `results/scope/readout.json`. It compares `with-learn-mcp` with `bare`, shows whether the agent used the MCP server, and recommends evidence-backed fixes. Check `results/scope/scope-readout.manifest.json` for `finalization.status: succeeded`, because a zero exit code alone doesn't guarantee a readout.
+Open `results/scope/readout.json`. It compares `with-learn-mcp` with `bare` on gates, quality, and cost, shows whether the agent discovered and used the MCP server, and recommends evidence-backed fixes. Check `results/scope/scope-readout.manifest.json` for `finalization.status: succeeded`, because a zero exit code alone doesn't guarantee a readout.
 
 One trial per variant shows how the pipeline works, but it isn't a statistically meaningful comparison. Raise `runs` in `eval.yaml` for that.

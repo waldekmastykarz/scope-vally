@@ -344,6 +344,36 @@ describe("Scope readout", () => {
       .toThrow(/Unknown target profile/);
   });
 
+  it("labels profiles by model and extensions instead of generated variant names", async () => {
+    const variant = (name: string, model: string, extensions: string[], isBaseline = false): ScopeReporterProfile => ({
+      ...profile(`eval.yaml--task--${name}--copilot-sdk--${model}`, isBaseline),
+      name,
+      model,
+      extensions,
+    });
+    const profiles = [
+      variant("model=gpt-6.1-terra,mcp=bare", "gpt-6.1-terra", [], true),
+      variant("model=claude-sonnet-5.5,mcp=with-learn-mcp", "claude-sonnet-5.5", ["mcp:microsoft-learn", "./skills/entra-auth/"]),
+      variant("model=auto,mcp=bare", "auto", []),
+      variant("first", "unlisted-model", []),
+      variant("second", "unlisted-model", []),
+    ];
+    const trials = profiles.map((entry, index) => trial(`item-${index}`, entry, "passed", 1_000));
+    trials[2]!.trajectoryMetadata = { modelDisplayName: "auto [gpt-6.1-terra]" };
+
+    const readout = buildReadout(manifest(trials), { targetProfileId: profiles[1]!.id }) as any;
+
+    await expect(validateReadoutSchema(readout)).resolves.toBeUndefined();
+    expect(profiles.map(({ id }) => readout.metadata.profiles.find((entry: any) => entry.id === id).name)).toEqual([
+      "GPT-6.1 Terra",
+      "Claude Sonnet 5.5 + microsoft-learn MCP + entra-auth skill",
+      "Auto (GPT-6.1 Terra)",
+      "Unlisted-model (first)",
+      "Unlisted-model (second)",
+    ]);
+    expect(readout.runs.find((run: any) => run.profileId === profiles[2]!.id).name).toBe("Scope fixture - Auto (GPT-6.1 Terra)");
+  });
+
   it("rejects incompatible groups and ambiguous baselines", () => {
     const first = profile("first", false);
     const second = profile("second", false);

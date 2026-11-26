@@ -8,6 +8,7 @@ import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
 import { countAtifToolCalls, describeAtifStep } from "./atif.js";
 import { isOwnedAsset, ownedAssetList } from "./ownership.js";
 import { tryCalculateModelCost } from "./pricing.js";
+import { profileLabels } from "./profile-label.js";
 import type {
   ScopeReporterCriterion,
   ScopeReporterManifest,
@@ -66,11 +67,12 @@ export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBu
     criteria,
   ));
   const ownedAssets = ownedAssetList(options.owned);
+  const labels = profileLabels(profiles, groupTrialsValue);
   const deterministicActions = aggregateActions(profileTrials.get(target.id) ?? [], criteria, ownedAssets);
   const narrative = options.narrative ?? deterministicNarrative(profiles, profileResults, target, baseline, deterministicActions);
   const actions = normalizeActionArithmetic(narrative.actions, profileTrials.get(target.id) ?? [], criteria);
   const readout = {
-    metadata: buildMetadata(manifest.createdAt, groupTrialsValue, profiles, baseline, criteria, ownedAssets),
+    metadata: buildMetadata(manifest.createdAt, groupTrialsValue, profiles, baseline, criteria, ownedAssets, labels),
     scorecard: {
       keyFinding: narrative.keyFinding,
       criteriaAnalysis: narrative.criteriaAnalysis,
@@ -100,7 +102,7 @@ export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBu
         verdict: narrative.profileVerdicts[profile.id] ?? "No verdict was generated.",
       })),
     },
-    runs: groupTrialsValue.map(toReadoutRun),
+    runs: groupTrialsValue.map((trial) => toReadoutRun(trial, labels)),
   };
   validateReadout(readout);
   validateActionCoverage(readout, target, profileTrials.get(target.id) ?? [], criteria);
@@ -180,6 +182,7 @@ function buildMetadata(
   baseline: ScopeReporterProfile,
   criteria: ScopeReporterCriterion[],
   ownedAssets: readonly string[],
+  labels: Map<string, string>,
 ): Record<string, unknown> {
   const first = trials[0]!;
   const counts = new Set(profiles.map((profile) => trials.filter((trial) => trial.profile.id === profile.id).length));
@@ -194,7 +197,7 @@ function buildMetadata(
     instruction: first.instruction,
     profiles: profiles.map((profile) => ({
       id: profile.id,
-      name: profile.name,
+      name: labels.get(profile.id) ?? profile.name,
       harness: profile.harness,
       model: profile.model,
       extensions: profile.extensions,
@@ -333,11 +336,11 @@ function aggregateBehaviors(trials: ScopeReporterTrial[]): unknown[] {
   });
 }
 
-function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
+function toReadoutRun(trial: ScopeReporterTrial, labels: Map<string, string>): Record<string, unknown> {
   return {
     id: trial.runId,
     profileId: trial.profile.id,
-    name: `${trial.evalName} - ${trial.profile.name}`,
+    name: `${trial.evalName} - ${labels.get(trial.profile.id) ?? trial.profile.name}`,
     status: trial.status === "success" ? "Done" : trial.status === "skipped" ? "Cancelled" : "Failed",
     ...(trial.trajectoryRef ? { trajectoryRef: trial.trajectoryRef } : {}),
     metadata: {

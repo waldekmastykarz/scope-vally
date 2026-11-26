@@ -14,6 +14,7 @@ export interface TokenUsage {
 
 interface PricingRate {
   model: string;
+  displayName: string;
   tier: "default" | "long";
   threshold?: number;
   input: number;
@@ -30,6 +31,12 @@ export const pricingPolicySha256 = createHash("sha256").update(pricingPolicy).di
 export function hasModelPricing(model: string): boolean {
   const normalized = normalizeModel(model);
   return rates.some((rate) => rate.model === normalized);
+}
+
+/** The model's name as the pricing policy lists it, such as `GPT-6.1 Terra` for `gpt-6.1-terra`. */
+export function modelDisplayName(model: string): string | undefined {
+  const normalized = normalizeModel(model);
+  return rates.find((rate) => rate.model === normalized)?.displayName;
 }
 
 /** Returns undefined when the pricing policy has no rates for the model. */
@@ -77,6 +84,7 @@ function parsePricing(markdown: string): PricingRate[] {
     const threshold = parseThreshold(values["input threshold"]);
     parsed.push({
       model: normalizeModel(cells[0]),
+      displayName: cells[0],
       tier: values.tier?.toLowerCase() === "long context" ? "long" : "default",
       ...(threshold != null ? { threshold } : {}),
       input: parsePrice(values.input),

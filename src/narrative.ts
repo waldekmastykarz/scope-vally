@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { describeAtifStep, hasAtifStep, serializeAtif, type AtifTrajectory } from "./atif.js";
 import { isOwnedAsset, ownedAssetList } from "./ownership.js";
+import { profileLabels } from "./profile-label.js";
 import { emptyJudgeUsage, runReadOnlyJudge } from "./vally-judge.js";
 import { calculateModelCost, hasModelPricing } from "./pricing.js";
 import { findProfile, type ReadoutNarrative } from "./readout.js";
@@ -145,6 +146,7 @@ export async function generateReadoutNarrative(
   });
   const baselineAggregate = profileAggregates.find((profile) => profile.profileId === baseline.id);
   const targetAggregate = profileAggregates.find((profile) => profile.profileId === target.id);
+  const labels = profileLabels(manifest.profiles, manifest.trials);
   const trialFiles = manifest.profiles.map((profile, index) => ({ profileId: profile.id, file: `trials-${index + 1}.json` }));
   const atifByRunId = new Map(manifest.trials.flatMap((trial) => trial.atif ? [[trial.runId, trial.atif] as const] : []));
   const trajectoryFiles = new Map([...atifByRunId.keys()].map((runId, index) => [runId, `trajectory-${index + 1}.json`]));
@@ -152,8 +154,8 @@ export async function generateReadoutNarrative(
     instruction: manifest.trials[0]?.instruction,
     rubric: manifest.trials[0]?.criteria ?? [],
     graderConfig: manifest.trials[0]?.graderConfig ?? {},
-    profiles: manifest.profiles.map(({ id, name, harness, model, extensions, isBaseline, environment }) => ({
-      id, name, harness, model, extensions, isBaseline, environment,
+    profiles: manifest.profiles.map(({ id, harness, model, extensions, isBaseline, environment }) => ({
+      id, name: labels.get(id), harness, model, extensions, isBaseline, environment,
     })),
     baselineProfileId: baseline.id,
     targetProfileId: target.id,
@@ -226,6 +228,7 @@ Hard constraints:
 - Synthesize experiment-wide patterns across every profile and run. Distinguish consistent behavior from isolated observations.
 - Compare the target with baseline using targetComparisons. Explain addressed, improved, unchanged, and regressed criteria where they affect the conclusion.
 - In keyFinding, identify a tie when top deterministic outcomes are equal; do not select a winner without a measured difference.
+- In prose, refer to a profile by its name, never by its id.
 - In criteriaAnalysis, distinguish persistent failures across profiles, target improvements, target regressions, and universally passing criteria.
 - For each profile narrative, state consistent behavior, skipped or misused extension points, and the execution outcome pattern. Use detailed per-trial evidence, not aggregate rates alone.
 - Per-trial evidence for each profile is in the JSON file named in trialFiles, in your working directory. Read the target profile's file completely and read other profiles' files for comparative evidence.

@@ -6,5 +6,4 @@ plugins:
 
 metadata:
   scope:
-    readout_output: results/scope
     readout_model: gpt-6.1-terra

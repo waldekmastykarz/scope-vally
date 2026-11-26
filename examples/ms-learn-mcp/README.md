@@ -7,7 +7,7 @@ This example compares a bare agent with the same agent connected to the [Microso
   - **Test:** `npm test`, when the agent wrote tests. Otherwise Test is inapplicable.
   - **Run:** `npm start` with placeholder Entra settings, then checks that `/health` returns 200 and `/api/hello` rejects a request without a token.
 - [experiment.yaml](experiment.yaml) runs the eval twice. The `bare` variant, the baseline, has no MCP servers. The `with-learn-mcp` variant adds the Microsoft Learn MCP server. `vary` allows only the MCP servers to differ.
-- [.vally.yaml](.vally.yaml) registers Scope's grader and reporter and sets where the readout goes and which model writes its summary.
+- [.vally.yaml](.vally.yaml) registers Scope's grader and reporter and sets which model writes the readout's summary.
 
 The prompt doesn't tell the agent to use the MCP server, because the bare variant doesn't have one and a developer wouldn't name a tool in a request like this. It asks for the latest auth best practices, which gives the agent a reason to check current documentation. Whether the agent finds and uses the server is part of what Scope measures: its behavior analysis reports Discovery and Invocation for each run.
 
@@ -25,6 +25,6 @@ The dry run executes no trials. It should list two plans, `bare (baseline)` and 
 
 ## Read the results
 
-Open `results/scope/readout.json`. It compares `with-learn-mcp` with `bare` on gates, quality, and cost, shows whether the agent discovered and used the MCP server, and recommends evidence-backed fixes. Check `results/scope/scope-readout.manifest.json` for `finalization.status: succeeded`, because a zero exit code alone doesn't guarantee a readout.
+Each run writes its output to a new timestamped folder under `vally-experiment-results/`, which Vally prints at the end of the run (`Output: …`). Open `readout.json` in that folder. It compares `with-learn-mcp` with `bare` on gates, quality, and cost, shows whether the agent discovered and used the MCP server, and recommends evidence-backed fixes. Check `scope-readout.manifest.json` next to it for `finalization.status: succeeded`, because a zero exit code alone doesn't guarantee a readout.
 
 One trial per variant shows how the pipeline works, but it isn't a statistically meaningful comparison. Raise `runs` in `eval.yaml` for that.

@@ -30,8 +30,21 @@ function modelLabel(profile: ScopeReporterProfile, trials: ScopeReporterTrial[])
   const routed = new Set<string>();
   for (const trial of trials) {
     if (trial.profile.id !== profile.id) continue;
-    const match = /\[(.+)\]\s*$/.exec(String(trial.trajectoryMetadata.modelDisplayName ?? ""));
-    if (match?.[1] && match[1] !== profile.model) routed.add(displayModel(match[1]));
+    const displayName = String(trial.trajectoryMetadata.modelDisplayName ?? "");
+    const value = displayName.slice(0, displayName.trimEnd().length);
+    const lineStart = Math.max(
+      value.lastIndexOf("\n"),
+      value.lastIndexOf("\r"),
+      value.lastIndexOf("\u2028"),
+      value.lastIndexOf("\u2029"),
+    ) + 1;
+    const line = value.slice(lineStart);
+    const open = line.indexOf("[");
+    const close = line.lastIndexOf("]");
+    if (open !== -1 && close > open + 1) {
+      const routedModel = line.slice(open + 1, close);
+      if (routedModel !== profile.model) routed.add(displayModel(routedModel));
+    }
   }
   const model = displayModel(profile.model);
   return routed.size > 0 ? `${model} (${[...routed].sort().join(", ")})` : model;

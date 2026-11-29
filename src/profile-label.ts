@@ -21,8 +21,14 @@ export function profileLabels(profiles: ScopeReporterProfile[], trials: ScopeRep
 function deriveLabel(profile: ScopeReporterProfile, trials: ScopeReporterTrial[]): string {
   const extensions = profile.extensions.map((extension) => extension.startsWith("mcp:")
     ? `${extension.slice(4)} MCP`
-    : `${basename(extension.replace(/[\\/]+$/, ""))} skill`);
+    : `${basename(stripTrailingSeparators(extension))} skill`);
   return [modelLabel(profile, trials), ...extensions].join(" + ");
+}
+
+function stripTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) end--;
+  return value.slice(0, end);
 }
 
 /** A router such as `auto` reports the model it chose as `auto [gpt-6.1-terra]`; the label names both. */

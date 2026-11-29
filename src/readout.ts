@@ -5,7 +5,10 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ScopeCriterionResult, ScopeRootCause } from "./contract.js";
-import { calculateModelCost } from "./pricing.js";
+import { countAtifToolCalls, describeAtifStep } from "./atif.js";
+import { isOwnedAsset, ownedAssetList } from "./ownership.js";
+import { combinedCostSource, usageCost } from "./pricing.js";
+import { profileLabels } from "./profile-label.js";
 import type {
   ScopeReporterCriterion,
   ScopeReporterManifest,
@@ -35,6 +38,8 @@ export interface ReadoutNarrative {
 export interface ReadoutBuildOptions {
   targetProfileId?: string;
   narrative?: ReadoutNarrative;
+  /** Assets the experiment owner can change; when set, fix actions may target only these assets. */
+  owned?: string[];
 }
 
 export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBuildOptions = {}): Record<string, unknown> {
@@ -61,11 +66,13 @@ export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBu
     profile.id === baseline.id ? undefined : profileTrials.get(baseline.id),
     criteria,
   ));
-  const deterministicActions = aggregateActions(profileTrials.get(target.id) ?? [], criteria);
+  const ownedAssets = ownedAssetList(options.owned);
+  const labels = profileLabels(profiles, groupTrialsValue);
+  const deterministicActions = aggregateActions(profileTrials.get(target.id) ?? [], criteria, ownedAssets);
   const narrative = options.narrative ?? deterministicNarrative(profiles, profileResults, target, baseline, deterministicActions);
   const actions = normalizeActionArithmetic(narrative.actions, profileTrials.get(target.id) ?? [], criteria);
   const readout = {
-    metadata: buildMetadata(manifest.createdAt, groupTrialsValue, profiles, baseline, criteria),
+    metadata: buildMetadata(manifest.createdAt, groupTrialsValue, profiles, baseline, criteria, ownedAssets, labels),
     scorecard: {
       keyFinding: narrative.keyFinding,
       criteriaAnalysis: narrative.criteriaAnalysis,
@@ -95,10 +102,11 @@ export function buildReadout(manifest: ScopeReporterManifest, options: ReadoutBu
         verdict: narrative.profileVerdicts[profile.id] ?? "No verdict was generated.",
       })),
     },
-    runs: groupTrialsValue.map(toReadoutRun),
+    runs: groupTrialsValue.map((trial) => toReadoutRun(trial, labels)),
   };
   validateReadout(readout);
   validateActionCoverage(readout, target, profileTrials.get(target.id) ?? [], criteria);
+  validateFixOwnership(readout, ownedAssets);
   return readout;
 }
 
@@ -173,6 +181,8 @@ function buildMetadata(
   profiles: ScopeReporterProfile[],
   baseline: ScopeReporterProfile,
   criteria: ScopeReporterCriterion[],
+  ownedAssets: readonly string[],
+  labels: Map<string, string>,
 ): Record<string, unknown> {
   const first = trials[0]!;
   const counts = new Set(profiles.map((profile) => trials.filter((trial) => trial.profile.id === profile.id).length));
@@ -187,13 +197,15 @@ function buildMetadata(
     instruction: first.instruction,
     profiles: profiles.map((profile) => ({
       id: profile.id,
-      name: profile.name,
+      name: labels.get(profile.id) ?? profile.name,
       harness: profile.harness,
       model: profile.model,
       extensions: profile.extensions,
       isBaseline: profile.isBaseline,
     })),
     criteria,
+    costSource: combinedCostSource(trials.map((trial) => trial.usage)),
+    ...(ownedAssets.length > 0 ? { ownedAssets: [...ownedAssets] } : {}),
   };
 }
 
@@ -229,7 +241,7 @@ function profileResult(
   }
   const allChecks = gateTotal + criterionTotal;
   const allTokens = trials.map(totalTokens);
-  const allCosts = trials.map(priceTrial);
+  const avgCost = pricedMean(trials);
   const allDefects = trials.map(defectCount);
   const comparable = trials.filter(selectPassed);
   const baselineComparable = baselineTrials?.filter(selectPassed);
@@ -246,8 +258,8 @@ function profileResult(
       ? relativeDelta(mean(comparable.map(defectCount)), mean(baselineComparable!.map(defectCount)))
       : null,
     tokens: Math.round(mean(allTokens) ?? 0),
-    avgCostUsd: mean(allCosts) ?? 0,
-    deltaCostUsd: baselineTrials ? delta(mean(comparable.map(priceTrial)), mean(baselineComparable!.map(priceTrial))) : null,
+    avgCostUsd: avgCost === null ? null : avgCost ?? 0,
+    deltaCostUsd: baselineTrials ? delta(pricedMean(comparable) ?? undefined, pricedMean(baselineComparable!) ?? undefined) : null,
     requests: round(mean(trials.map(toolCallCount)) ?? 0, 1),
     ...(trials[0]?.scope?.scenarioType === "code" ? {
       defects: round(mean(allDefects) ?? 0, 1),
@@ -318,18 +330,18 @@ function aggregateBehaviors(trials: ScopeReporterTrial[]): unknown[] {
       source: normalizeSource(first.observation.sourceArtifact),
       evidence: entries.map(({ trial, observation }) => ({
         runId: trial.runId,
-        turnNumber: observation.eventIndex,
+        ...stepFields(observation),
         excerpt: observation.evidence,
       })),
     };
   });
 }
 
-function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
+function toReadoutRun(trial: ScopeReporterTrial, labels: Map<string, string>): Record<string, unknown> {
   return {
     id: trial.runId,
     profileId: trial.profile.id,
-    name: `${trial.evalName} - ${trial.profile.name}`,
+    name: `${trial.evalName} - ${labels.get(trial.profile.id) ?? trial.profile.name}`,
     status: trial.status === "success" ? "Done" : trial.status === "skipped" ? "Cancelled" : "Failed",
     ...(trial.trajectoryRef ? { trajectoryRef: trial.trajectoryRef } : {}),
     metadata: {
@@ -353,9 +365,9 @@ function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
       } : {}),
       gates: Object.fromEntries(Object.entries(trial.scope!.gates).map(([name, gate]) => [name, { status: gateStatus(gate.state) }])),
       criteriaResults: Object.fromEntries(trial.scope!.criteria.map((criterion) => [criterion.name, {
-        result: criterion.state === "passed" ? "pass" : criterion.state === "failed" ? "fail" : "skipped",
+        result: criterionResult(criterion.state),
         reason: criterion.reason,
-        ...(criterionEvidenceLocation(criterion) ? { trajectoryRef: criterionEvidenceLocation(criterion) } : {}),
+        ...criterionLocation(criterion),
       }])),
       behaviorObservations: trial.scope!.behaviorObservations.map((observation) => ({
         behavior: observation.behavior,
@@ -363,7 +375,7 @@ function toReadoutRun(trial: ScopeReporterTrial): Record<string, unknown> {
         extensionPointSurface: observation.extensionPointSurface,
         sourceArtifact: observation.sourceArtifact,
         evidence: observation.evidence,
-        turnNumber: observation.eventIndex,
+        ...stepFields(observation),
       })),
       rootCauses: trial.scope!.rootCauses.map((rootCause) => ({
         label: rootCause.label,
@@ -408,9 +420,20 @@ function validateActionCoverage(
   }
 }
 
+/** A fix must target an asset the owner can change; causes in other assets belong in constraints. */
+function validateFixOwnership(readout: Record<string, any>, ownedAssets: readonly string[]): void {
+  if (ownedAssets.length === 0) return;
+  for (const action of readout.actionList.fix ?? []) {
+    if (!isOwnedAsset(String(action.fixTarget), ownedAssets)) {
+      throw new Error(`Fix action targets ${action.fixTarget}, which isn't an owned asset`);
+    }
+  }
+}
+
 function aggregateActions(
   targetTrials: ScopeReporterTrial[],
   criteria: ScopeReporterCriterion[],
+  ownedAssets: readonly string[],
 ): ReadoutNarrative["actions"] {
   const unresolvedDimensions = new Set(criteria.filter((criterion) => {
     if (criterion.classification === "prerequisite") return false;
@@ -446,13 +469,15 @@ function aggregateActions(
         `Create action ${first.rootCause.label} lacks an explicit no-suitable-host assessment`,
       );
     }
-    if (first.rootCause.section === "fix") {
+    const fixTarget = normalizeSource(hostAssessment?.artifact ?? first.rootCause.source);
+    const ownedFix = ownedAssets.length === 0 || isOwnedAsset(fixTarget, ownedAssets);
+    if (first.rootCause.section === "fix" && ownedFix) {
       actions.fix.push({
         priority: index + 1,
         rootCause: first.rootCause.label,
         runs,
         description: `${mergeText(entries.map(({ rootCause }) => rootCause.behaviorChain))}${criterionContext}`,
-        fixTarget: normalizeSource(hostAssessment?.artifact ?? first.rootCause.source),
+        fixTarget,
         ownership: "in_profile",
         evidence,
       });
@@ -466,11 +491,12 @@ function aggregateActions(
         evidence,
       });
     } else {
+      const unowned = first.rootCause.section === "fix" ? ` Lies in ${fixTarget}, which isn't owned.` : "";
       actions.constraints.push({
         priority: index + 1,
         rootCause: first.rootCause.label,
         runs,
-        description: `${mergeText(entries.map(({ rootCause }) => rootCause.behaviorChain))}${criterionContext}`,
+        description: `${mergeText(entries.map(({ rootCause }) => rootCause.behaviorChain))}${criterionContext}${unowned}`,
         affected: [...new Set(entries.flatMap(({ rootCause }) => rootCause.affectedDimensions))].join(", "),
         evidence,
       });
@@ -547,8 +573,11 @@ function mergeText(values: string[]): string {
   return [...new Set(values.filter(Boolean))].join(" ");
 }
 
-function priceTrial(trial: ScopeReporterTrial): number {
-  return calculateModelCost(trial.profile.model, trial.usage);
+/** Mean USD cost, undefined for no trials, or null when any trial's model has no pricing. */
+function pricedMean(trials: ScopeReporterTrial[]): number | null | undefined {
+  const costs = trials.map((trial) => usageCost(trial.profile.model, trial.usage));
+  if (costs.some((cost) => cost === undefined)) return null;
+  return mean(costs as number[]);
 }
 
 function totalTokens(trial: ScopeReporterTrial): number {
@@ -560,10 +589,7 @@ function defectCount(trial: ScopeReporterTrial): number {
 }
 
 function toolCallCount(trial: ScopeReporterTrial): number {
-  return trial.trajectoryEvents.filter((event) => {
-    if (!event || typeof event !== "object") return false;
-    return (event as { type?: unknown }).type === "tool_call";
-  }).length;
+  return trial.atif ? countAtifToolCalls(trial.atif) : 0;
 }
 
 function selectPassed(trial: ScopeReporterTrial): boolean {
@@ -577,25 +603,40 @@ function scopeCriterion(trial: ScopeReporterTrial, name: string): ScopeCriterion
 function criterionEvidenceExcerpt(criterion: ScopeCriterionResult | undefined): string {
   if (!criterion) return "Criterion result is missing";
   const evidence = criterion.evidence.flatMap((reference) => {
-    const location = reference.path ?? (
-      reference.trajectoryId && reference.eventIndex != null
-        ? `${reference.trajectoryId}:${reference.eventIndex}`
-        : undefined
-    );
+    const location = [
+      reference.path,
+      reference.stepId !== undefined
+        ? describeAtifStep({ stepId: reference.stepId, subagentTrajectoryId: reference.subagentTrajectoryId })
+        : undefined,
+    ].filter(Boolean).join(", ") || undefined;
     const detail = [location, reference.description].filter(Boolean).join(": ");
     return detail ? [detail] : [];
   });
   return [criterion.reason, ...evidence].join(" | ");
 }
 
-function criterionEvidenceLocation(criterion: ScopeCriterionResult): string | undefined {
-  for (const reference of criterion.evidence) {
-    if (reference.path) return reference.path;
-    if (reference.trajectoryId && reference.eventIndex != null) {
-      return `${reference.trajectoryId}:${reference.eventIndex}`;
-    }
-  }
-  return undefined;
+/** The first cited workspace file (`trajectoryRef`) and the first cited trajectory step of a criterion verdict. */
+function criterionLocation(criterion: ScopeCriterionResult): Record<string, unknown> {
+  const path = criterion.evidence.find((reference) => reference.path)?.path;
+  const step = criterion.evidence.find((reference) => reference.stepId !== undefined);
+  return {
+    ...(path ? { trajectoryRef: path } : {}),
+    ...(step ? stepFields(step) : {}),
+  };
+}
+
+function stepFields(reference: { stepId?: number | undefined; subagentTrajectoryId?: string | undefined }): Record<string, unknown> {
+  return {
+    ...(reference.stepId !== undefined ? { stepId: reference.stepId } : {}),
+    ...(reference.subagentTrajectoryId ? { subagentTrajectoryId: reference.subagentTrajectoryId } : {}),
+  };
+}
+
+// A Select-failed run counts as failing every quality criterion, so blocked criteria are "fail", not "skipped".
+function criterionResult(state: ScopeCriterionResult["state"]): "pass" | "fail" | "skipped" {
+  if (state === "passed") return "pass";
+  if (state === "failed" || state === "prerequisite-blocked") return "fail";
+  return "skipped";
 }
 
 function gateStatus(state: string): "pass" | "fail" | "na" | "skipped" {
@@ -647,7 +688,7 @@ function round(value: number, digits: number): number {
 export function actionEvidence(rootCause: ScopeRootCause, trial: ScopeReporterTrial): Record<string, unknown> {
   return {
     runId: trial.runId,
-    ...(rootCause.eventIndex != null ? { turnNumber: rootCause.eventIndex } : {}),
+    ...stepFields(rootCause),
     excerpt: rootCause.evidence,
   };
 }

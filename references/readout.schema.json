@@ -32,13 +32,13 @@
           "description": "ID of the run that produced this evidence (maps to runs[].id)."
         },
         "stepId": {
-          "type": "string",
-          "description": "Step ID within the trajectory (maps to trajectory steps[].stepId)."
-        },
-        "turnNumber": {
           "type": "integer",
-          "minimum": 0,
-          "description": "Agent turn number where the behavior or evidence was observed."
+          "minimum": 1,
+          "description": "ATIF step_id in the run's trajectory (runs[].trajectoryRef)."
+        },
+        "subagentTrajectoryId": {
+          "type": "string",
+          "description": "trajectory_id of the embedded subagent trajectory (subagent_trajectories[]) that contains stepId. Absent for a step of the root trajectory."
         },
         "criterionName": {
           "type": "string",
@@ -115,6 +115,16 @@
           "type": "array",
           "description": "Evaluation criteria definitions (rubric) used by the LLM judge. Copied from run.criteria[].",
           "items": { "$ref": "#/$defs/criterionDefinition" }
+        },
+        "costSource": {
+          "type": "string",
+          "enum": ["billed", "list", "mixed"],
+          "description": "Where costs come from: what Copilot billed for each request, including discounts (billed); list prices from the pricing policy (list); or both (mixed)."
+        },
+        "ownedAssets": {
+          "type": "array",
+          "description": "Assets the experiment owner can change: skill paths, mcp:<server> names, and documentation URL prefixes. Fix actions target only these assets; causes in other assets are reported as constraints.",
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     },
@@ -223,13 +233,13 @@
           "description": "Average token count per run (raw). Diagnostic; the headline cost figure is avgCostUsd."
         },
         "avgCostUsd": {
-          "type": "number",
+          "type": ["number", "null"],
           "minimum": 0,
-          "description": "Average cost per run in USD, priced from per-turn token usage at the model's GitHub Copilot rates. Headline cost figure."
+          "description": "Average cost per run in USD, priced from per-turn token usage at the model's GitHub Copilot rates. Headline cost figure. Null when the pricing policy has no rates for the profile's model."
         },
         "deltaCostUsd": {
           "type": ["number", "null"],
-          "description": "avgCostUsd(profile) - avgCostUsd(baseline), in USD. Null for baseline."
+          "description": "avgCostUsd(profile) - avgCostUsd(baseline), in USD. Null for baseline or when either profile's cost is unavailable."
         },
         "requests": {
           "type": "number",
@@ -467,7 +477,7 @@
         },
         "trajectoryRef": {
           "type": "string",
-          "description": "Relative path from readout.json to this run's ATIF trajectory.json sidecar."
+          "description": "Relative path from readout.json to this run's ATIF trajectory.json sidecar, with subagent trajectories embedded."
         },
         "trajectoriesUrl": {
           "type": "string",
@@ -667,7 +677,16 @@
         },
         "trajectoryRef": {
           "type": "string",
-          "description": "Step ID or location in the trajectory where the relevant evidence appears."
+          "description": "First workspace file the judge cited, relative to the workspace root."
+        },
+        "stepId": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "ATIF step_id in the run's trajectory (runs[].trajectoryRef)."
+        },
+        "subagentTrajectoryId": {
+          "type": "string",
+          "description": "trajectory_id of the embedded subagent trajectory (subagent_trajectories[]) that contains stepId. Absent for a step of the root trajectory."
         }
       }
     },
@@ -698,10 +717,14 @@
           "type": "string",
           "description": "Quoted or summarized evidence from the trajectory."
         },
-        "turnNumber": {
+        "stepId": {
           "type": "integer",
-          "minimum": 0,
-          "description": "Trajectory step number where this behavior was observed."
+          "minimum": 1,
+          "description": "ATIF step_id in the run's trajectory (runs[].trajectoryRef)."
+        },
+        "subagentTrajectoryId": {
+          "type": "string",
+          "description": "trajectory_id of the embedded subagent trajectory (subagent_trajectories[]) that contains stepId. Absent for a step of the root trajectory."
         }
       }
     },

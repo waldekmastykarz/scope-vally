@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 
 describe("AtifTrajectoryReporter", () => {
-  it("writes root and subagent ATIF trajectories after a trial", async () => {
+  it("writes one ATIF trajectory with embedded subagents after a trial", async () => {
     const reporter = new AtifTrajectoryReporter();
     const itemId = "eval.yaml::learn::claude-sonnet-5::create-file::trial-0";
     const trialDirectory = join(testRoot, "learn", "scope-fixture", "create-file", "claude-sonnet-5", "0");
@@ -96,9 +96,6 @@ describe("AtifTrajectoryReporter", () => {
     await reporter.onRunComplete({} as never, { sessionLogsDir: testRoot });
 
     const root = JSON.parse(await readFile(join(trialDirectory, "trajectory.json"), "utf8"));
-    const subagent = JSON.parse(
-      await readFile(join(trialDirectory, "trajectory.worker-1.json"), "utf8"),
-    );
 
     expect(root).toMatchObject({
       schema_version: "ATIF-v1.8",
@@ -106,11 +103,11 @@ describe("AtifTrajectoryReporter", () => {
       trajectory_id: "trajectory-1",
     });
     expect(root.steps.some((step: any) => step.tool_calls?.[0]?.function_name === "task")).toBe(true);
-    expect(subagent).toMatchObject({
-      schema_version: "ATIF-v1.8",
-      session_id: "session-1:worker-1",
-      trajectory_id: "worker-1",
-    });
+    expect(root.subagent_trajectories).toEqual([
+      expect.objectContaining({ schema_version: "ATIF-v1.8", trajectory_id: "worker-1" }),
+    ]);
+    expect(JSON.stringify(root.steps)).toContain('"trajectory_id":"worker-1"');
+    await expect(readFile(join(trialDirectory, "trajectory.worker-1.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("does not write an artifact when no trajectory is available", async () => {

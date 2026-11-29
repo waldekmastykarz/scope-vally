@@ -10,7 +10,7 @@ import type {
 } from "../src/reporter-contract.js";
 
 const scopeFixture = JSON.parse(await readFile(
-  new URL("./fixtures/scope-grader/scope-result.v2.json", import.meta.url),
+  new URL("./fixtures/scope-grader/scope-result.v3.json", import.meta.url),
   "utf8",
 )) as ScopeResult;
 
@@ -36,7 +36,7 @@ function trial(
   trialProfile: ScopeReporterProfile,
   select: "passed" | "failed",
   inputTokens: number,
-  quality: "passed" | "failed" = "passed",
+  quality: "passed" | "failed" | "prerequisite-blocked" = "passed",
 ): ScopeReporterTrial {
   const scope = structuredClone(scopeFixture);
   scope.trajectoryId = `trajectory-${itemId}`;
@@ -84,7 +84,17 @@ function trial(
       cacheWriteTokens: 50,
       requests: 1,
     },
-    trajectoryEvents: [{ type: "tool_call" }, { type: "tool_result" }],
+    atif: {
+      schema_version: "ATIF-v1.8",
+      agent: { name: "copilot-sdk", version: "unknown" },
+      steps: [{ step_id: 1, source: "agent", message: "", tool_calls: [{ tool_call_id: "c1", function_name: "create", arguments: {} }] }],
+      subagent_trajectories: [{
+        schema_version: "ATIF-v1.8",
+        trajectory_id: "worker-1",
+        agent: { name: "copilot-sdk", version: "unknown" },
+        steps: [{ step_id: 1, source: "agent", message: "", tool_calls: [{ tool_call_id: "c2", function_name: "bash", arguments: {} }] }],
+      }],
+    },
   };
 }
 
@@ -127,7 +137,7 @@ describe("Scope readout", () => {
     expect(bareResult.score).toBeLessThan(extensionResult.score);
     expect(extensionResult.deltaTokens).toBe(2_000);
     expect(readout.behaviorAnalysis.profiles[0].behaviors[0].rate.total).toBe(2);
-    expect(extensionResult.requests).toBe(1);
+    expect(extensionResult.requests).toBe(2);
     expect(extensionResult.codeGenerationRate).toBe(1);
     expect(extensionResult.defects).toBe(0);
     expect(readout.runs[0].metadata).toMatchObject({
@@ -135,6 +145,18 @@ describe("Scope readout", () => {
       trajectory: { os: "macOS", reasoningEffort: "high" },
     });
     expect(readout.runs[0].metadata).toHaveProperty("criterionEvidence.Uses the requested text format");
+  });
+
+  it("counts quality criteria blocked by Select as failed in readout runs", () => {
+    const bare = profile("bare", true);
+    const readout = buildReadout(manifest([
+      trial("bare-pass", bare, "passed", 1_000),
+      trial("bare-select-fail", bare, "failed", 1_000, "prerequisite-blocked"),
+    ])) as any;
+
+    const blocked = readout.runs.find((run: any) => run.id === "run-bare-select-fail");
+    expect(blocked.results.criteriaResults["Contains no unrelated output"].result).toBe("fail");
+    expect(readout.scorecard.profileResults[0].qualityScore).toBe(0.5);
   });
 
   it("reports defect averages and Select-qualified defect deltas", () => {
@@ -153,8 +175,7 @@ describe("Scope readout", () => {
       affectedDimensions: ["idiomaticUse"],
       behaviorChain: "The skill omitted the required output constraint.",
       evidence: "The generated workspace contained unrelated output.",
-      trajectoryId: extensionFailed.scope!.trajectoryId,
-      eventIndex: 1,
+      stepId: 1,
     }];
     const extensionPassed = trial("learn-pass", extension, "passed", 1_000);
 
@@ -214,13 +235,13 @@ describe("Scope readout", () => {
     expect(() => buildReadout(invalid)).toThrow(/Duplicate trial results/);
   });
 
-  it("prices uncached, cached, cache-write, and output tokens from the bundled policy", () => {
+  it("prices uncached, cached, cache-write, and output tokens without charging cache writes as input", () => {
     expect(calculateModelCost("claude-sonnet-5", {
       inputTokens: 1_000,
       outputTokens: 100,
       cacheReadTokens: 100,
       cacheWriteTokens: 50,
-    })).toBeCloseTo(0.002945, 8);
+    })).toBeCloseTo(0.002845, 8);
   });
 
   it("aggregates target-only actions by distinct affected run", async () => {
@@ -236,8 +257,7 @@ describe("Scope readout", () => {
       affectedDimensions: ["idiomaticUse"],
       behaviorChain: "The skill omitted the required output constraint.",
       evidence: "The generated workspace contained an unrelated file.",
-      trajectoryId: failed.scope!.trajectoryId,
-      eventIndex: 1,
+      stepId: 1,
     }, {
       label: "MissingUsageExamples",
       section: "fix",
@@ -246,8 +266,8 @@ describe("Scope readout", () => {
       affectedDimensions: ["idiomaticUse"],
       behaviorChain: "The skill omitted the required output constraint.",
       evidence: "The same run confirms the missing guidance.",
-      trajectoryId: failed.scope!.trajectoryId,
-      eventIndex: 2,
+      stepId: 1,
+      subagentTrajectoryId: "worker-1",
     }];
 
     const readout = buildReadout(manifest([bareTrial, failed]), { targetProfileId: extension.id }) as any;
@@ -261,6 +281,39 @@ describe("Scope readout", () => {
     });
     expect(readout.actionList.fix[0].description).toContain("Contains no unrelated output");
     expect(readout.actionList.fix[0].evidence.every((entry: any) => entry.runId === "run-learn")).toBe(true);
+    expect(readout.actionList.fix[0].evidence.map(({ stepId, subagentTrajectoryId }: any) => ({ stepId, subagentTrajectoryId })))
+      .toEqual([{ stepId: 1, subagentTrajectoryId: undefined }, { stepId: 1, subagentTrajectoryId: "worker-1" }]);
+    const run = readout.runs.find((entry: any) => entry.id === "run-learn");
+    expect(run.results.criteriaResults["Uses the requested text format"]).toMatchObject({ trajectoryRef: "answer.txt", stepId: 2 });
+    expect(run.results.behaviorObservations[0]).toMatchObject({ stepId: 2 });
+    expect(run.results.behaviorObservations[0]).not.toHaveProperty("turnNumber");
+  });
+
+  it("reports a fix cause outside the configured ownership list as a constraint", async () => {
+    const bare = profile("bare", true);
+    const extension = profile("learn", false);
+    const failed = trial("learn", extension, "passed", 1_000, "failed");
+    failed.scope!.rootCauses = [{
+      label: "OutdatedSample",
+      section: "fix",
+      source: "https://github.com/panva/jose/blob/main/docs/jwks.md",
+      affectedDimensions: ["idiomaticUse"],
+      behaviorChain: "The agent copied an outdated sample.",
+      evidence: "The fetched page used a deprecated API.",
+      stepId: 1,
+    }];
+    const input = manifest([trial("bare", bare, "passed", 1_000), failed]);
+
+    const owned = buildReadout(input, { targetProfileId: extension.id, owned: ["learn", "https://learn.microsoft.com/"] }) as any;
+    await expect(validateReadoutSchema(owned)).resolves.toBeUndefined();
+    expect(owned.metadata.ownedAssets).toEqual(["learn", "https://learn.microsoft.com/"]);
+    expect(owned.actionList.fix).toEqual([]);
+    expect(owned.actionList.constraints[0].description)
+      .toContain("Lies in https://github.com/panva/jose/blob/main/docs/jwks.md, which isn't owned.");
+
+    const unrestricted = buildReadout(input, { targetProfileId: extension.id }) as any;
+    expect(unrestricted.metadata).not.toHaveProperty("ownedAssets");
+    expect(unrestricted.actionList.fix).toHaveLength(1);
   });
 
   it("compares profiles that differ by model and selects the target by profile name", async () => {
@@ -289,6 +342,36 @@ describe("Scope readout", () => {
     expect(() => buildReadout(manifest(trials))).toThrow(/target is ambiguous/);
     expect(() => buildReadout(manifest(trials), { targetProfileId: "gpt-5.6-sol" }))
       .toThrow(/Unknown target profile/);
+  });
+
+  it("labels profiles by model and extensions instead of generated variant names", async () => {
+    const variant = (name: string, model: string, extensions: string[], isBaseline = false): ScopeReporterProfile => ({
+      ...profile(`eval.yaml--task--${name}--copilot-sdk--${model}`, isBaseline),
+      name,
+      model,
+      extensions,
+    });
+    const profiles = [
+      variant("model=gpt-6.1-terra,mcp=bare", "gpt-6.1-terra", [], true),
+      variant("model=claude-sonnet-5.5,mcp=with-learn-mcp", "claude-sonnet-5.5", ["mcp:microsoft-learn", "./skills/entra-auth/"]),
+      variant("model=auto,mcp=bare", "auto", []),
+      variant("first", "unlisted-model", []),
+      variant("second", "unlisted-model", []),
+    ];
+    const trials = profiles.map((entry, index) => trial(`item-${index}`, entry, "passed", 1_000));
+    trials[2]!.trajectoryMetadata = { modelDisplayName: "auto [gpt-6.1-terra]" };
+
+    const readout = buildReadout(manifest(trials), { targetProfileId: profiles[1]!.id }) as any;
+
+    await expect(validateReadoutSchema(readout)).resolves.toBeUndefined();
+    expect(profiles.map(({ id }) => readout.metadata.profiles.find((entry: any) => entry.id === id).name)).toEqual([
+      "GPT-6.1 Terra",
+      "Claude Sonnet 5.5 + microsoft-learn MCP + entra-auth skill",
+      "Auto (GPT-6.1 Terra)",
+      "Unlisted-model (first)",
+      "Unlisted-model (second)",
+    ]);
+    expect(readout.runs.find((run: any) => run.profileId === profiles[2]!.id).name).toBe("Scope fixture - Auto (GPT-6.1 Terra)");
   });
 
   it("rejects incompatible groups and ambiguous baselines", () => {

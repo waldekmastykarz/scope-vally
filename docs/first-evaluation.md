@@ -4,7 +4,7 @@
 
 This teaching example starts with an **intentionally flawed** HTTP client skill: it recommends indiscriminate retries and an oversized verification workflow. Measure it against a bare agent, inspect Scope's diagnosis, then correct the skill and remeasure. Do not use the initial skill as production guidance.
 
-Both variants use the same task, starter, tests, and `gpt-5.6-terra` model; only the skill differs. Select checks use of built-in `fetch`, not retry success or skill invocation, so the baseline can qualify. One trial per variant demonstrates the pipeline, not statistical significance.
+Both variants use the same task, starter, tests, and `gpt-6.1-terra` model; only the skill differs. Select checks use of built-in `fetch`, not retry success or skill invocation, so the baseline can qualify. One trial per variant demonstrates the pipeline, not statistical significance.
 
 The hypothesis is that bad advice reduces quality or adds task cost even if the agent repairs it. Results are not guaranteed: the agent can reject the advice, and ties must be reported. The earlier, resilience-focused sample tied on quality; this revision deliberately tests a different skill, not a more favorable subset of those runs.
 
@@ -23,17 +23,17 @@ expand the run budget or claim that a completed readout validates the hypothesis
 
 #### 1. Create an eval project
 
-Requires **Node.js >=22.14**, Git, and an active Copilot subscription with **`gpt-5.6-terra`** access. The app uses local HTTP fixtures; agents, judges, and readout synthesis use billable Copilot requests.
+Requires **Node.js >=22.14**, Git, and an active Copilot subscription with **`gpt-6.1-terra`** access. The app uses local HTTP fixtures; agents, judges, and readout synthesis use billable Copilot requests.
 
 ```sh
 mkdir scope-first-eval
 cd scope-first-eval
 npm init -y
 
-npm install --save-dev @microsoft/vally-cli@0.20.0 scope-vally
+npm install --save-dev @microsoft/vally-cli@0.21.0 scope-vally
 ```
 
-Scope requires Vally 0.20.
+Scope supports Vally 0.20 and 0.21.
 
 #### 2. Authenticate
 
@@ -47,7 +47,7 @@ Let Vally reuse your Copilot login and set the readout model:
 
 ```sh
 export EVALUATE_USE_HOST_COPILOT_HOME=1
-export SCOPE_READOUT_MODEL=gpt-5.6-terra
+export SCOPE_READOUT_MODEL=gpt-6.1-terra
 ```
 
 Reusing the host login also reuses its Copilot configuration; avoid unrelated customizations in a controlled comparison. For isolated automation, set `COPILOT_GITHUB_TOKEN` to a fine-grained token with **Copilot Requests** permission instead, and leave `EVALUATE_USE_HOST_COPILOT_HOME` unset. Scope's judges also require Copilot authentication, independently of any custom Vally executor provider.
@@ -170,7 +170,7 @@ npm --prefix starter run build
 npm --prefix starter start
 ```
 
-The demo prints `{ ok: true }`. The starter's tests intentionally fail; the suite has a five-second timeout so broken request handling cannot hang it indefinitely.
+The demo prints `{ ok: true }`. The starter's tests intentionally fail. Each test has a five-second timeout, so failures are reported within seconds, but with the starter client `npm test` can take about five minutes to exit: the unanswered request keeps the process alive until Node's default fetch timeout. You don't need to run the starter's tests.
 
 #### 4. Create the skill, plugin registration, eval, and experiment
 
@@ -204,9 +204,9 @@ MD
 cat > .vally.yaml <<'YAML'
 plugins:
   grader:
-    - "./node_modules/scope-vally"
+    - "scope-vally"
   reporter:
-    - "./node_modules/scope-vally"
+    - "scope-vally"
 YAML
 
 cat > eval.yaml <<'YAML'
@@ -214,8 +214,8 @@ name: resilient-fetch
 type: capability
 defaults:
   executor: copilot-sdk
-  model: gpt-5.6-terra
-  judge_model: gpt-5.6-terra
+  model: gpt-6.1-terra
+  judge_model: gpt-6.1-terra
   timeout: 8m
   judge_timeout: 5m
   runs: 1
@@ -281,7 +281,7 @@ YAML
 npx --no-install vally experiment run experiment.yaml --dry-run
 ```
 
-The dry run resolves two trials: `bare` and `with-skill`. Paths are relative to their YAML files. Both plugin registrations use an explicit directory because Vally 0.20 cannot resolve Scope's import-only entry by package name.
+The dry run resolves two trials: `bare` and `with-skill`. Paths are relative to their YAML files.
 
 #### 5. Run and inspect the readout
 
@@ -425,7 +425,9 @@ for (const phase of ["flawed", "corrected"]) {
       phase, variant: profile.name, quality: result.qualityScore,
       agentCostUsd: result.avgCostUsd,
       costVsBarePct: Number(((result.avgCostUsd / baseline.avgCostUsd - 1) * 100).toFixed(1)),
-      tokens: result.tokens, agentSeconds: Number((trial.durationMs / 1000).toFixed(1)),
+      tokens: result.tokens,
+      agentSeconds: Number(((Date.parse(trial.trajectoryMetadata.completedAt) -
+        Date.parse(trial.trajectoryMetadata.startedAt)) / 1000).toFixed(1)),
     });
   }
 }
@@ -497,10 +499,12 @@ two high-severity dependency advisories, which were not automatically fixed.
 
 ### How a run is graded
 
-1. **Select.** Prerequisite criteria must pass for a run to qualify for comparison. Runs that fail Select still get every other criterion judged, so you always get the complete record.
-1. **Build → Test → Run.** Each gate runs in a fresh workspace copy, and each one runs only if the previous gate passed. Test applies only when the agent generated tests. For `response` scenarios, all three gates are inapplicable.
-1. **Quality criteria.** Each criterion gets its own judge session, with up to three retries. Use `criteria_instructions` to share context across all criteria.
-1. **Behavior analysis.** Scope analyzes Vally's normalized trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`.
+1. **Select.** Prerequisite criteria must pass for a run to qualify for comparison. When a run fails Select, Scope doesn't judge its quality criteria. They're recorded as `prerequisite-blocked`, shown as `fail` in the readout, and the run counts as failing them.
+1. **Build → Test → Run.** Each gate runs in a fresh workspace copy, and each one runs only if the previous gate passed. Test applies only when the agent generated tests. For `response` scenarios, all three gates are inapplicable. When you set `gates.build.prompt` or `gates.run.prompt`, a judge session verifies that gate against your success criteria. It can run shell commands and read files, but it can't use file-editing or other tools, and it's told not to modify the project's source files.
+1. **Quality criteria.** Each criterion gets its own judge session, with up to three attempts. Use `criteria_instructions` to share context across all criteria.
+1. **Behavior analysis.** Scope analyzes the trial's ATIF trajectory to classify how the agent worked. It works for live runs and for re-grading saved trajectories. Turn it off with `behavior.enabled: false`. If behavior analysis fails, the grade keeps its verdict and adds a `scope/behavior` sub-result with an error status. Vally reports it as a grading error, so the CLI exits with code `1`.
+
+Criterion judges (prerequisite and quality) and behavior analysis run on Vally's read-only judge client: they can only read evidence files, with no shell, write, or network access. Criterion judges read the trial's ATIF trajectory, which includes the agent's final response and its subagents, the workspace diff, and every file in the final workspace through an index of those files. Behavior analysis reads the trajectory, the diff, and the run's gate and criterion results. Every finding cites a workspace file, an ATIF step, or both, and a citation that doesn't resolve is rejected so the judge corrects it. Judges get Vally's maximum read budget; a criterion judge that exhausts it is recorded as an error without another attempt. The grade's `judgeUsage` records these judges' token use; prompted gates aren't included.
 
 ### Judge settings
 
@@ -511,22 +515,53 @@ Scope's judges honor Vally's judge settings:
 | `defaults.judge_model` | Model for every Scope judge session unless the grader sets `model` |
 | `defaults.judge_reasoning_effort` | Reasoning effort for Scope judge sessions that use `judge_model`. Set `reasoning_effort` in the grader config to choose it per grader. Accepts any level the model supports, such as `none`, `minimal`, or `max` |
 | `defaults.judge_timeout` | Timeout for each judge turn. When unset, Scope uses its own limits: 5 minutes per criterion and prompted gate, and 10 minutes for behavior analysis |
+| `defaults.judge_provider` | Bring-your-own-key provider for every Scope judge session in the grader, resolved the same way as for Vally's own judges. If its credential variable isn't set, the grade fails with an infrastructure error. Readout synthesis doesn't use it. As with Vally's judges, ambient `COPILOT_PROVIDER_*` variables never change a Scope judge's endpoint |
 | `scoring.timeout` | Total grading budget per stimulus. When it expires, Scope stops its judge sessions and gate commands and reports the grade as an error |
 
 A Scope grade runs several judge sessions and real Build, Test, and Run commands, so if you set `scoring.timeout`, allow enough time for all of them.
 
 ### Experiment options
 
-| Variable | Purpose |
-| --- | --- |
-| `SCOPE_BASELINE_VARIANT` | Overrides the experiment's `baseline` variant as the profile to compare against |
-| `SCOPE_TARGET_PROFILE` | The profile to diagnose when an experiment has more than one non-baseline profile |
-| `SCOPE_READOUT_OUTPUT` | Persists collection checkpoints during the run |
-| `SCOPE_READOUT_MODEL` | Model used to synthesize findings and diagnosis |
+Set these in `.vally.yaml` under `metadata.scope`, or with an environment variable. An environment variable takes precedence. Scope resolves a relative `readout_output` from the directory where you run Vally.
 
-Profiles can use different models, so one experiment can also compare models. Each profile's cost is priced at that profile's model. The manifest records Vally's run ID and the experiment's name, baseline, and `vary` axes for provenance.
+```yaml
+metadata:
+  scope:
+    readout_output: results/scope
+    readout_model: gpt-6.1-terra
+    owned:
+      - skills/entra-auth
+      - mcp:microsoft-learn
+      - https://learn.microsoft.com/en-us/entra/
+```
 
-To regenerate a readout from saved results without rerunning the agent or grader:
+| `metadata.scope` key | Variable | Purpose |
+| --- | --- | --- |
+| `baseline_variant` | `SCOPE_BASELINE_VARIANT` | Overrides the experiment's `baseline` variant as the profile to compare against |
+| `target_profile` | `SCOPE_TARGET_PROFILE` | The profile to diagnose when an experiment has more than one non-baseline profile |
+| `readout_output` | `SCOPE_READOUT_OUTPUT` | Persists collection checkpoints during the run |
+| `readout_model` | `SCOPE_READOUT_MODEL` | Model used to synthesize findings and diagnosis |
+| `owned` | — | Assets you can change, so the readout recommends fixes only for them |
+
+An unknown or invalid `metadata.scope` key fails finalization, and the manifest records the reason.
+
+List in `owned` the assets whose improvements you want: skill paths, MCP servers as `mcp:<server name>`, and URL prefixes of documentation you maintain. Documentation doesn't need to be part of any profile. When `owned` is set, every fix in the readout targets an owned asset or a location inside one, such as a file in a skill or a page under a URL prefix. A root cause in any other asset, such as a third-party library's docs, is reported as a constraint that names it. The readout lists the assets in `metadata.ownedAssets`. Without `owned`, fixes can target any artifact.
+
+When `owned` is set, Scope also warns about the documentation the agents read that isn't on the list, grouped by URL prefix with the number of runs that read it. Use it to find pages you own but haven't listed. Scope counts the URLs that agents passed to tools such as `web_fetch` or an MCP server's fetch tool, and ignores loopback addresses.
+
+Profiles can use different models, so one experiment can also compare models. Cost is what Copilot billed for each model request, which Vally records in nano-AIU (10⁹ nano-AIU is one AI credit, or $0.01). Billed cost includes discounts, such as the one for `model: auto`, so it can drop when a discount ends. When a request has no billed cost, for example with another executor, Scope prices it at the list price in [pricing.md](../references/pricing.md) of the model that served it, using the long-context rates only for requests above the threshold. The readout's `metadata.costSource` is `billed`, `list`, or `mixed`, and Scope warns when costs are mixed, because list prices exclude discounts. If a request has no billed cost and pricing.md has no rates for its model, that profile's `avgCostUsd` and any cost delta involving it are `null`, and a warning names the model. The manifest records Vally's run ID and the experiment's name, baseline, and `vary` axes for provenance. The readout labels each profile by its model and extensions, such as `Claude Sonnet 5.5 + microsoft-learn MCP`, instead of by variant name. For the `auto` model, the label also names the model it routed to, such as `Auto (GPT-6.1 Terra)`. `target_profile` still takes a variant name or profile ID.
+
+Scope prints warnings to stderr as `Scope: …` lines and records them in the manifest's `finalization.warnings`.
+
+To regenerate a readout after you change `owned`, `target_profile`, or `readout_model`, run this from the directory that contains `.vally.yaml`, passing the folder with `scope-readout.manifest.json`:
+
+```sh
+npx scope-vally readout vally-experiment-results/<timestamp>
+```
+
+It reruns only the readout synthesis, replaces `readout.json` and the warnings in that folder, and exits with `1` if finalization fails. `SCOPE_*` environment variables override `.vally.yaml` as they do during a run.
+
+To rebuild the manifest from Vally's persisted results first, for example after an interrupted run:
 
 ```ts
 import { finalizeScopeReadoutFromJsonl } from "scope-vally";
@@ -534,7 +569,7 @@ import { finalizeScopeReadoutFromJsonl } from "scope-vally";
 const result = await finalizeScopeReadoutFromJsonl(
   ".evals/results.jsonl",
   ".evals/scope-readout.manifest.json",
-  { outputDirectory: ".evals", targetProfileId: "<profile-id>", judgeModel: "gpt-5.6-terra" },
+  { outputDirectory: ".evals", targetProfileId: "<profile-id>", judgeModel: "gpt-6.1-terra" },
 );
 if (result.status === "failed") throw new Error(result.error);
 ```

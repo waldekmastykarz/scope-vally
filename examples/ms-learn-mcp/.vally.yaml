@@ -1,0 +1,13 @@
+plugins:
+  grader:
+    - "scope-vally"
+  reporter:
+    - "scope-vally"
+
+metadata:
+  scope:
+    readout_model: gpt-6.1-terra
+    owned:
+      - mcp:microsoft-learn
+      - https://learn.microsoft.com/
+    target_profile: model=gpt-6.1-terra,mcp=with-learn-mcp

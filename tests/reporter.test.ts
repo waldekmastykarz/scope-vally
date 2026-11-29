@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { atifSha256, toAtif } from "../src/atif.js";
 import type { ScopeResult } from "../src/contract.js";
 import { generateReadoutNarrative } from "../src/narrative.js";
 
@@ -31,7 +32,7 @@ import {
 
 const testRoot = join(process.cwd(), ".test-work", "scope-reporter");
 const scopeFixture = JSON.parse(await readFile(
-  new URL("./fixtures/scope-grader/scope-result.v2.json", import.meta.url),
+  new URL("./fixtures/scope-grader/scope-result.v3.json", import.meta.url),
   "utf8",
 )) as ScopeResult;
 
@@ -82,7 +83,10 @@ function result(id: string) {
     grade: { metadata: { scope: structuredClone(scopeFixture) } },
     trajectory: {
       id: `trajectory-${id}`,
-      metadata: {},
+      stimulus: { name: "scope-fixture", prompt: "Create answer.txt" },
+      workDir: "/workspace",
+      output: "done",
+      metadata: { model: "claude-sonnet-5", executor: "copilot-sdk", sessionID: `session-${id}` },
       metrics: {
         tokenUsage: {
           inputTokens: 1_000,
@@ -92,7 +96,7 @@ function result(id: string) {
           callCount: 1,
         },
       },
-      events: [{ type: "tool_call", data: { toolName: "write" } }],
+      events: [{ type: "tool_call", data: { toolName: "write", toolCallId: "call-1", arguments: {} } }],
     },
   } as never;
 }
@@ -126,7 +130,8 @@ describe("ScopeExperimentReporter", () => {
     expect(manifest.finalization.status).toBe("succeeded");
     expect(manifest.provenance.synthesis).toEqual({ model: "claude-opus-4.8", policy: "test-policy" });
     expect(manifest.trials.map((trial: any) => trial.itemId)).toEqual(["item-bare", "item-learn"]);
-    expect(manifest.trials[1].trajectoryEvents).toHaveLength(1);
+    expect(manifest.trials[1].atif.steps.some((step: any) => step.tool_calls?.length === 1)).toBe(true);
+    expect(manifest.diagnostics.messages).toEqual([]);
     expect(manifest.trials[1].profile.environment).toEqual({ skills: ["learn"] });
     expect(manifest.trials[1].graderConfig).toHaveProperty("criteria.0.instructions", "Use text.");
     const readout = JSON.parse(await readFile(join(readoutDirectory, "readout.json"), "utf8"));
@@ -225,19 +230,158 @@ describe("ScopeExperimentReporter", () => {
     expect(readout).toHaveProperty("runs.0.metadata.graderConfig.criteria.0.instructions", "Use text.");
   });
 
+  it("records a diagnostic when the reporter's ATIF differs from the one the judges cited", async () => {
+    const reporter = new ScopeExperimentReporter();
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    const matching = result("item-bare");
+    matching.grade.metadata.scope.atifSha256 = atifSha256(await toAtif(matching.trajectory));
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: matching });
+    const differing = result("item-learn");
+    differing.grade.metadata.scope.atifSha256 = "stale";
+    await reporter.onTrialResult({ item: item("item-learn", "learn"), result: differing });
+
+    expect(reporter.createManifest().diagnostics.messages).toEqual([
+      "The ATIF trajectory of item-learn differs from the one its judges cited; step citations may not resolve",
+    ]);
+  });
+
   it("persists schema-validation failures instead of throwing them away", async () => {
     const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
     const bare = item("item-bare", "bare");
     await reporter.onRunStart({ totalItems: 1, evals: [], workers: 1 } as never);
     await reporter.onTrialResult({ item: bare, result: result("item-bare") });
     const manifest = reporter.createManifest("completed");
-    manifest.trials[0]!.profile.model = "unpriced-model";
+    manifest.trials[0]!.runId = 42 as never;
     await writeFile(join(testRoot, "readout.json"), "stale", "utf8");
 
     const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
-    expect(finalized).toMatchObject({ status: "failed", error: "No current pricing policy for model: unpriced-model" });
+    expect(finalized).toMatchObject({ status: "failed" });
+    expect(finalized.error).toMatch(/^Readout schema validation failed/);
     const persisted = JSON.parse(await readFile(finalized.manifestPath, "utf8"));
     expect(persisted.finalization.status).toBe("failed");
+    await expect(readFile(join(testRoot, "readout.json"), "utf8")).rejects.toThrow();
+  });
+
+  it("reports cost as unavailable instead of failing for a model without pricing", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    await reporter.onTrialResult({ item: item("item-learn", "learn", ["learn"]), result: result("item-learn") });
+    const manifest = reporter.createManifest("completed");
+    const learn = manifest.trials.find((trial) => trial.variant === "learn")!;
+    learn.profile.model = "unpriced-model";
+    manifest.profiles = manifest.profiles.map((profile) => profile.id === learn.profile.id ? learn.profile : profile);
+
+    const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
+
+    expect(finalized.status).toBe("succeeded");
+    const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
+    const results = readout.scorecard.profileResults;
+    expect(results.find((row: any) => row.profileId === learn.profile.id)).toMatchObject({ avgCostUsd: null, deltaCostUsd: null });
+    expect(results.find((row: any) => row.profileId !== learn.profile.id).avgCostUsd).toBeGreaterThan(0);
+    const persisted = JSON.parse(await readFile(finalized.manifestPath, "utf8"));
+    expect(persisted.diagnostics.messages).toEqual([]);
+    expect(persisted.finalization.warnings).toContain(
+      `No pricing for model unpriced-model; cost for profile ${learn.profile.id} is reported as unavailable`,
+    );
+  });
+
+  it("prices each request at the model that served it, choosing the context tier per request", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    const autoItem = item("item-auto", "auto") as any;
+    autoItem.model = "auto";
+    const autoResult = result("item-auto") as any;
+    const call = (model: string) => ({
+      type: "token_usage",
+      data: { model, inputTokens: 200_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
+    autoResult.trajectory.events.push(call("gpt-6.1-terra"), call("gpt-6.1-terra"));
+    await reporter.onTrialResult({ item: autoItem, result: autoResult });
+
+    const manifest = reporter.createManifest("completed");
+    const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
+
+    expect(finalized).toMatchObject({ status: "succeeded", warnings: [] });
+    const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
+    const autoProfile = manifest.profiles.find((profile) => profile.model === "auto")!;
+    const autoRow = readout.scorecard.profileResults.find((row: any) => row.profileId === autoProfile.id);
+    // Default-tier GPT-6.1 Terra rates: each request is below 272K input tokens, though the trial isn't.
+    expect(autoRow.avgCostUsd).toBeCloseTo(2 * (200_000 * 1 + 1_000 * 5) / 1_000_000, 8);
+
+    const unpriced = structuredClone(manifest);
+    unpriced.trials.find((trial) => trial.profile.id === autoProfile.id)!.usage.calls![1]!.model = "unlisted-model";
+    const withWarning = await finalizeScopeReadout(unpriced, { outputDirectory: testRoot });
+    expect(withWarning.warnings).toEqual([
+      `No pricing for model unlisted-model; cost for profile ${autoProfile.id} is reported as unavailable`,
+    ]);
+  });
+
+  it("uses what Copilot billed for each request and flags costs mixed with list prices", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot, baselineVariant: "bare" });
+    await reporter.onRunStart({ totalItems: 2, evals: [], workers: 1 } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    const autoItem = item("item-auto", "auto") as any;
+    autoItem.model = "auto";
+    const autoResult = result("item-auto") as any;
+    const billed = {
+      type: "token_usage",
+      data: {
+        model: "gpt-6.1-terra",
+        inputTokens: 10_000,
+        outputTokens: 100,
+        cost: { provider: "github-copilot", unit: "nano-aiu", amount: 700_000_000 },
+      },
+    };
+    autoResult.trajectory.events.push(billed, billed);
+    await reporter.onTrialResult({ item: autoItem, result: autoResult });
+
+    const manifest = reporter.createManifest("completed");
+    const finalized = await finalizeScopeReadout(manifest, { outputDirectory: testRoot });
+
+    expect(finalized.status).toBe("succeeded");
+    expect(finalized.warnings).toEqual([expect.stringMatching(/^Costs combine what Copilot billed with list prices/)]);
+    const readout = JSON.parse(await readFile(finalized.readoutPath!, "utf8"));
+    expect(readout.metadata.costSource).toBe("mixed");
+    const autoProfile = manifest.profiles.find((profile) => profile.model === "auto")!;
+    // 2 × 0.7 AI credits at $0.01 per credit.
+    expect(readout.scorecard.profileResults.find((row: any) => row.profileId === autoProfile.id).avgCostUsd)
+      .toBeCloseTo(0.014, 10);
+  });
+
+  it("reads reporter options from .vally.yaml metadata, with explicit options taking precedence", async () => {
+    const reporter = new ScopeExperimentReporter({ judgeModel: "env-model" });
+    const metadataDirectory = join(testRoot, "from-metadata");
+    await reporter.onRunStart({
+      totalItems: 1,
+      evals: [],
+      workers: 1,
+      experiment: { name: "skills", baseline: "bare", vary: [] },
+      metadata: { scope: { readout_output: metadataDirectory, baseline_variant: "learn", readout_model: "metadata-model" } },
+    } as never);
+    await reporter.onTrialResult({ item: item("item-learn", "learn"), result: result("item-learn") });
+
+    expect(reporter.createManifest().trials[0]?.profile.isBaseline).toBe(true);
+    await reporter.onRunComplete({ evals: [], passed: true, hadExecutionErrors: false }, {}, "completed");
+    const manifest = JSON.parse(await readFile(join(metadataDirectory, "scope-readout.manifest.json"), "utf8"));
+    expect(manifest.provenance.synthesis.model).toBe("env-model");
+  });
+
+  it("fails finalization with the reason when metadata.scope is invalid", async () => {
+    const reporter = new ScopeExperimentReporter({ outputDirectory: testRoot });
+    await reporter.onRunStart({
+      totalItems: 1,
+      evals: [],
+      workers: 1,
+      metadata: { scope: { readout_ouput: "typo" } },
+    } as never);
+    await reporter.onTrialResult({ item: item("item-bare", "bare"), result: result("item-bare") });
+    await reporter.onRunComplete({ evals: [], passed: true, hadExecutionErrors: false }, {}, "completed");
+
+    const manifest = JSON.parse(await readFile(join(testRoot, "scope-readout.manifest.json"), "utf8"));
+    expect(manifest.finalization.status).toBe("failed");
+    expect(manifest.finalization.error).toMatch(/^Invalid \.vally\.yaml metadata\.scope:.*readout_ouput/s);
     await expect(readFile(join(testRoot, "readout.json"), "utf8")).rejects.toThrow();
   });
 
@@ -257,5 +401,18 @@ describe("ScopeExperimentReporter", () => {
     const manifest = JSON.parse(await readFile(join(testRoot, "scope-readout.manifest.json"), "utf8"));
     expect(manifest.finalization).toMatchObject({ status: "failed", error: "synthesis unavailable" });
     await expect(readFile(join(testRoot, "readout.json"), "utf8")).rejects.toThrow();
+
+    const resynthesized = await finalizeScopeReadout(join(testRoot, "scope-readout.manifest.json"), {
+      outputDirectory: testRoot,
+      owned: ["mcp:learn"],
+    });
+    expect(resynthesized.status).toBe("succeeded");
+    expect(vi.mocked(generateReadoutNarrative)).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ owned: ["mcp:learn"] }),
+    );
+    const rebuilt = JSON.parse(await readFile(join(testRoot, "scope-readout.manifest.json"), "utf8"));
+    expect(rebuilt.finalization.status).toBe("succeeded");
+    expect(rebuilt.diagnostics.messages).not.toContain("synthesis unavailable");
   });
 });

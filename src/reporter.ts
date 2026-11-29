@@ -8,13 +8,15 @@ import type {
   RunCompletionStatus,
   RunSummary,
   TrialResult,
+  Trajectory,
   TrialWorkItem,
 } from "@microsoft/vally";
-import type { ScopeResult } from "./contract.js";
+import { atifSha256, toAtif } from "./atif.js";
+import { SCOPE_RESULT_VERSION, type ScopeResult } from "./contract.js";
 import { AtifTrajectoryReporter } from "./atif-reporter.js";
 import { GradeResultReporter } from "./grade-result-reporter.js";
 import { generateReadoutNarrative, READOUT_SYNTHESIS_POLICY_VERSION } from "./narrative.js";
-import { pricingPolicySha256 } from "./pricing.js";
+import { combinedCostSource, pricingPolicySha256, unpricedModels } from "./pricing.js";
 import {
   PRICING_POLICY_VERSION,
   READOUT_POLICY_VERSION,
@@ -26,10 +28,12 @@ import {
   type ScopeReporterProfile,
   type ScopeReporterTrial,
 } from "./reporter-contract.js";
+import { unownedSourcesWarning } from "./ownership.js";
 import { assertCompleteManifest, buildReadout, validateReadoutSchema } from "./readout.js";
 import { findFinalTrialDirectories } from "./trial-output.js";
+import { z } from "zod";
 
-const MANIFEST_NAME = "scope-readout.manifest.json";
+export const MANIFEST_NAME = "scope-readout.manifest.json";
 const READOUT_NAME = "readout.json";
 
 export interface ScopeReporterOptions {
@@ -37,6 +41,7 @@ export interface ScopeReporterOptions {
   targetProfileId?: string;
   baselineVariant?: string;
   judgeModel?: string;
+  owned?: string[];
 }
 
 export class ScopeExperimentReporter implements PlanReporter {
@@ -44,11 +49,23 @@ export class ScopeExperimentReporter implements PlanReporter {
   private readonly trials = new Map<string, ScopeReporterTrial>();
   private readonly duplicates = new Set<string>();
   private readonly started = new Set<string>();
+  private readonly messages: string[] = [];
 
-  constructor(private readonly options: ScopeReporterOptions = {}) {}
+  private options: ScopeReporterOptions;
+  private configurationError?: string;
+
+  /** Explicit options (from `SCOPE_*` environment variables) override `.vally.yaml` `metadata.scope`. */
+  constructor(private readonly explicitOptions: ScopeReporterOptions = {}) {
+    this.options = { ...explicitOptions };
+  }
 
   async onRunStart(context: PlanRunStartContext): Promise<void> {
     this.context = structuredClone(context);
+    try {
+      this.options = { ...optionsFromMetadata(context.metadata), ...this.explicitOptions };
+    } catch (error) {
+      this.configurationError = error instanceof Error ? error.message : String(error);
+    }
     await this.checkpoint();
   }
 
@@ -62,7 +79,9 @@ export class ScopeExperimentReporter implements PlanReporter {
       await this.checkpoint();
       return;
     }
-    this.trials.set(event.item.id, collectTrial(event.item, event.result, this.options.baselineVariant ?? this.context?.experiment?.baseline));
+    const trial = collectTrial(event.item, event.result, this.options.baselineVariant ?? this.context?.experiment?.baseline);
+    await attachAtif(trial, event.result.trajectory, this.messages);
+    this.trials.set(event.item.id, trial);
     await this.checkpoint();
   }
 
@@ -77,10 +96,18 @@ export class ScopeExperimentReporter implements PlanReporter {
     if (artifacts.sessionLogsDir) {
       await linkAtifTrajectories(manifest, artifacts.sessionLogsDir, outputDirectory);
     }
+    if (this.configurationError) {
+      await mkdir(outputDirectory, { recursive: true });
+      manifest.finalization = { status: "failed", error: this.configurationError };
+      manifest.diagnostics.messages.push(this.configurationError);
+      await writeJsonAtomic(join(outputDirectory, MANIFEST_NAME), manifest);
+      return;
+    }
     await finalizeScopeReadout(manifest, {
       outputDirectory,
       ...(this.options.targetProfileId ? { targetProfileId: this.options.targetProfileId } : {}),
       ...(this.options.judgeModel ? { judgeModel: this.options.judgeModel } : {}),
+      ...(this.options.owned ? { owned: this.options.owned } : {}),
     });
   }
 
@@ -96,7 +123,7 @@ export class ScopeExperimentReporter implements PlanReporter {
       status,
       finalization: { status: "pending" },
       provenance: {
-        graderContract: "ScopeResult/2.0",
+        graderContract: `ScopeResult/${SCOPE_RESULT_VERSION}`,
         readoutPolicy: READOUT_POLICY_VERSION,
         pricingPolicy: PRICING_POLICY_VERSION,
         pricingSource: "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
@@ -121,7 +148,10 @@ export class ScopeExperimentReporter implements PlanReporter {
       diagnostics: {
         duplicateItemIds: [...this.duplicates].sort(),
         missingItemIds: missingStarted,
-        messages: status === "completed" ? [] : [`Experiment ended with status ${status}`],
+        messages: [
+          ...this.messages,
+          ...(status === "completed" ? [] : [`Experiment ended with status ${status}`]),
+        ],
       },
       profiles: uniqueProfiles([...this.trials.values()]),
       trials: [...this.trials.values()].sort((left, right) => left.itemId.localeCompare(right.itemId)),
@@ -157,8 +187,26 @@ export async function finalizeScopeReadout(
   const manifest = typeof input === "string"
     ? JSON.parse(await readFile(input, "utf8")) as ScopeReporterManifest
     : structuredClone(input);
+  const warnings: string[] = [];
+  const previousError = manifest.finalization?.status === "failed" ? manifest.finalization.error : undefined;
+  if (previousError) {
+    manifest.diagnostics.messages = manifest.diagnostics.messages.filter((message) => message !== previousError);
+  }
   try {
     assertCompleteManifest(manifest);
+    for (const profile of manifest.profiles) {
+      const unpriced = [...new Set(manifest.trials
+        .filter((trial) => trial.profile.id === profile.id)
+        .flatMap((trial) => unpricedModels(profile.model, trial.usage)))];
+      if (unpriced.length === 0) continue;
+      warnings.push(`No pricing for model ${unpriced.join(", ")}; cost for profile ${profile.id} is reported as unavailable`);
+    }
+    if (combinedCostSource(manifest.trials.map((trial) => trial.usage)) === "mixed") {
+      warnings.push("Costs combine what Copilot billed with list prices from pricing.md, which exclude discounts, so cost comparisons between profiles may not be like for like");
+    }
+    const unownedSources = unownedSourcesWarning(manifest, options.owned);
+    if (unownedSources) warnings.push(unownedSources);
+    for (const warning of warnings) process.stderr.write(`Scope: ${warning}\n`);
     const synthesisModel = options.judgeModel ?? "claude-opus-4.8";
     manifest.provenance.synthesis = {
       model: synthesisModel,
@@ -168,26 +216,28 @@ export async function finalizeScopeReadout(
       model: synthesisModel,
       workingDirectory: join(options.outputDirectory, "scope-synthesis"),
       ...(options.targetProfileId ? { targetProfileId: options.targetProfileId } : {}),
+      ...(options.owned ? { owned: options.owned } : {}),
     });
     const readout = buildReadout(manifest, {
       ...(options.targetProfileId ? { targetProfileId: options.targetProfileId } : {}),
+      ...(options.owned ? { owned: options.owned } : {}),
       narrative,
     });
     await validateReadoutSchema(readout);
     const readoutPath = join(options.outputDirectory, READOUT_NAME);
     await writeJsonAtomic(readoutPath, readout);
-    manifest.finalization = { status: "succeeded", readoutPath };
+    manifest.finalization = { status: "succeeded", readoutPath, warnings };
     manifest.updatedAt = new Date().toISOString();
     await writeJsonAtomic(manifestPath, manifest);
-    return { status: "succeeded", readoutPath, manifestPath };
+    return { status: "succeeded", readoutPath, manifestPath, warnings };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await rm(join(options.outputDirectory, READOUT_NAME), { force: true });
-    manifest.finalization = { status: "failed", error: message };
+    manifest.finalization = { status: "failed", error: message, warnings };
     manifest.updatedAt = new Date().toISOString();
-    manifest.diagnostics.messages.push(message);
+    if (!manifest.diagnostics.messages.includes(message)) manifest.diagnostics.messages.push(message);
     await writeJsonAtomic(manifestPath, manifest);
-    return { status: "failed", manifestPath, error: message };
+    return { status: "failed", manifestPath, error: message, warnings };
   }
 }
 
@@ -222,7 +272,9 @@ export async function finalizeScopeReadoutFromJsonl(
     );
     const profile = profileById.get(profileId);
     if (!profile) throw new Error(`Manifest has no profile metadata for persisted variant ${record.variant}`);
-    trials.push(collectPersistedTrial(record, profile, sidecarTrialByItemId.get(record.itemId)));
+    const trial = collectPersistedTrial(record, profile, sidecarTrialByItemId.get(record.itemId));
+    await attachAtif(trial, record.trajectory, manifest.diagnostics.messages);
+    trials.push(trial);
   }
   manifest.trials = trials.sort((left, right) => left.itemId.localeCompare(right.itemId));
   manifest.diagnostics.duplicateItemIds = [...duplicates].sort();
@@ -279,8 +331,25 @@ function collectTrial(item: TrialWorkItem, result: TrialResult, baselineVariant?
     ...(scope ? { trajectoryRef: portableTrajectoryReference(scope, result.workspacePath) } : {}),
     artifactRefs: scope?.artifacts.map((reference) => portableArtifactReference(reference, result.workspacePath)) ?? [],
     usage: trajectoryUsage(trajectory),
-    trajectoryEvents: structuredClone(trajectory?.events ?? []),
   };
+}
+
+/**
+ * Converts the trial's trajectory with the grader's conversion function and checks the result against the
+ * hash of the ATIF the grader's judges cited, so the readout's step citations resolve in this copy.
+ */
+async function attachAtif(trial: ScopeReporterTrial, trajectory: unknown, messages: string[]): Promise<void> {
+  if (!trajectory) return;
+  try {
+    trial.atif = await toAtif(trajectory as Trajectory);
+  } catch (error) {
+    messages.push(`Could not convert the trajectory of ${trial.itemId} to ATIF: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const expected = trial.scope?.atifSha256;
+  if (expected && atifSha256(trial.atif) !== expected) {
+    messages.push(`The ATIF trajectory of ${trial.itemId} differs from the one its judges cited; step citations may not resolve`);
+  }
 }
 
 interface PersistedTrialRecord {
@@ -337,7 +406,6 @@ function collectPersistedTrial(
     ...(scope ? { trajectoryRef: portableTrajectoryReference(scope, record.workspacePath) } : {}),
     artifactRefs: scope?.artifacts.map((reference) => portableArtifactReference(reference, record.workspacePath)) ?? [],
     usage: trajectoryUsage(record.trajectory),
-    trajectoryEvents: structuredClone(record.trajectory?.events ?? []),
   };
 }
 
@@ -366,7 +434,7 @@ function extractScope(grade: unknown): ScopeResult | undefined {
   const candidates = [value, ...(Array.isArray(value.details) ? value.details : [])];
   for (const candidate of candidates) {
     const scope = candidate?.metadata?.scope;
-    if (scope?.schemaVersion === "2.0") return scope as ScopeResult;
+    if (scope?.schemaVersion === SCOPE_RESULT_VERSION) return scope as ScopeResult;
   }
   return undefined;
 }
@@ -405,14 +473,31 @@ function createProfileId(
   return [evalFilePath, stimulusName, variant, harness, model].map(encodeURIComponent).join("--");
 }
 
+function billedNanoAiu(cost: any): number | undefined {
+  return cost?.unit === "nano-aiu" && typeof cost.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0
+    ? cost.amount
+    : undefined;
+}
+
 function trajectoryUsage(trajectory: any): ScopeReporterTrial["usage"] {
   const usage = trajectory?.metrics?.tokenUsage;
+  const calls = (Array.isArray(trajectory?.events) ? trajectory.events : [])
+    .filter((event: any) => event?.type === "token_usage" && typeof event.data?.model === "string")
+    .map((event: any) => ({
+      model: event.data.model as string,
+      inputTokens: finiteNumber(event.data.inputTokens),
+      outputTokens: finiteNumber(event.data.outputTokens),
+      cacheReadTokens: finiteNumber(event.data.cacheReadTokens),
+      cacheWriteTokens: finiteNumber(event.data.cacheWriteTokens),
+      ...(billedNanoAiu(event.data.cost) !== undefined ? { billedNanoAiu: billedNanoAiu(event.data.cost) } : {}),
+    }));
   return {
     inputTokens: finiteNumber(usage?.inputTokens),
     outputTokens: finiteNumber(usage?.outputTokens),
     cacheReadTokens: finiteNumber(usage?.cacheReadTokens),
     cacheWriteTokens: finiteNumber(usage?.cacheWriteTokens),
     requests: finiteNumber(usage?.callCount),
+    ...(calls.length > 0 ? { calls } : {}),
   };
 }
 
@@ -438,7 +523,31 @@ function portablePath(path: string, workspacePath?: string): string {
   return `artifact:${path}`;
 }
 
-function optionsFromEnvironment(): ScopeReporterOptions {
+const scopeMetadataSchema = z.object({
+  readout_output: z.string().min(1).optional(),
+  target_profile: z.string().min(1).optional(),
+  baseline_variant: z.string().min(1).optional(),
+  readout_model: z.string().min(1).optional(),
+  owned: z.array(z.string().min(1)).optional(),
+}).strict();
+
+export function optionsFromMetadata(metadata: Record<string, unknown> | undefined): ScopeReporterOptions {
+  if (metadata?.scope === undefined) return {};
+  const parsed = scopeMetadataSchema.safeParse(metadata.scope);
+  if (!parsed.success) {
+    throw new Error(`Invalid .vally.yaml metadata.scope: ${z.prettifyError(parsed.error)}`);
+  }
+  const value = parsed.data;
+  return {
+    ...(value.readout_output ? { outputDirectory: resolve(value.readout_output) } : {}),
+    ...(value.target_profile ? { targetProfileId: value.target_profile } : {}),
+    ...(value.baseline_variant ? { baselineVariant: value.baseline_variant } : {}),
+    ...(value.readout_model ? { judgeModel: value.readout_model } : {}),
+    ...(value.owned ? { owned: value.owned } : {}),
+  };
+}
+
+export function optionsFromEnvironment(): ScopeReporterOptions {
   return {
     ...(process.env.SCOPE_READOUT_OUTPUT ? { outputDirectory: resolve(process.env.SCOPE_READOUT_OUTPUT) } : {}),
     ...(process.env.SCOPE_TARGET_PROFILE ? { targetProfileId: process.env.SCOPE_TARGET_PROFILE } : {}),

@@ -1,16 +1,19 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Trajectory } from "@microsoft/vally";
+import { atifSha256, serializeAtif, toAtif, type AtifTrajectory } from "./atif.js";
 import type { ScopeEvidenceReference, ScopeUsageEvidence } from "./contract.js";
 
-type TrajectorySnapshot = Pick<
-  Trajectory,
-  "id" | "stimulus" | "events" | "metrics" | "output" | "metadata"
-> & Pick<Partial<Trajectory>, "endReason">;
-
 export interface PreservedTrajectoryEvidence {
-  trajectory: Readonly<TrajectorySnapshot>;
+  trajectoryId: string;
+  /** The trial's ATIF trajectory, with subagents embedded. Judges cite its steps. */
+  atif: AtifTrajectory;
+  atifSha256: string;
+  /** Directory holding `trajectory.json` and, when captured, `workspace.patch`. */
+  directory: string;
+  trajectoryPath: string;
   patch?: string;
+  patchPath?: string;
   references: ScopeEvidenceReference[];
   usage: ScopeUsageEvidence;
 }
@@ -22,29 +25,29 @@ export async function preserveTrajectory(
   evidenceRoot: string,
   diffBaseDir?: string,
 ): Promise<PreservedTrajectoryEvidence> {
-  const snapshot: TrajectorySnapshot = deepFreeze(structuredClone({
-    id: trajectory.id,
-    stimulus: trajectory.stimulus,
-    events: trajectory.events,
-    metrics: trajectory.metrics,
-    output: trajectory.output,
-    metadata: trajectory.metadata,
-    ...(trajectory.endReason ? { endReason: trajectory.endReason } : {}),
-  }));
-  const evidenceDirectory = join(evidenceRoot, "scope", "evidence");
-  await mkdir(evidenceDirectory, { recursive: true });
-  const trajectoryPath = join(evidenceDirectory, "trajectory.json");
-  await writeFile(trajectoryPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+  let atif: AtifTrajectory;
+  try {
+    atif = await toAtif(trajectory);
+  } catch (error) {
+    throw new ScopeEvidenceError(
+      `Could not convert the trajectory to ATIF: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const directory = join(evidenceRoot, "scope", "evidence");
+  await mkdir(directory, { recursive: true });
+  const trajectoryPath = join(directory, "trajectory.json");
+  await writeFile(trajectoryPath, serializeAtif(atif), "utf8");
 
   const references: ScopeEvidenceReference[] = [{
     kind: "trajectory",
     path: trajectoryPath,
     trajectoryId: trajectory.id,
-    description: "Normalized Vally trajectory",
+    description: "ATIF trajectory",
   }];
   const patch = await resolvePatch(trajectory, diffBaseDir);
+  let patchPath: string | undefined;
   if (patch !== undefined) {
-    const patchPath = join(evidenceDirectory, "workspace.patch");
+    patchPath = join(directory, "workspace.patch");
     await writeFile(patchPath, patch, "utf8");
     references.push({
       kind: "diff",
@@ -55,11 +58,49 @@ export async function preserveTrajectory(
   }
 
   return {
-    trajectory: snapshot,
-    ...(patch !== undefined ? { patch } : {}),
+    trajectoryId: trajectory.id,
+    atif,
+    atifSha256: atifSha256(atif),
+    directory,
+    trajectoryPath,
+    ...(patch !== undefined ? { patch, patchPath: patchPath! } : {}),
     references,
     usage: extractUsage(trajectory),
   };
+}
+
+export interface WorkspaceEvidence {
+  /** Absolute workspace root the judge reads. */
+  root: string;
+  /** Workspace files relative to `root`, with `/` separators, sorted. */
+  files: string[];
+  /** Absolute path of the index that lists `files`. */
+  indexPath: string;
+}
+
+/**
+ * Lists every regular file in the workspace and writes an index of them, so read-only judges, which can
+ * only read files they're given, can find any file. Nothing is filtered: the agent's output can be
+ * anywhere. Symlinks aren't followed, so a link can't expose files outside the workspace.
+ */
+export async function indexWorkspace(root: string, indexPath: string): Promise<WorkspaceEvidence> {
+  const files: string[] = [];
+  async function visit(directory: string): Promise<void> {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) await visit(path);
+      else if (entry.isFile()) files.push(relative(root, path).split(sep).join("/"));
+    }
+  }
+  await visit(root);
+  files.sort();
+  const lines = await Promise.all(files.map(async (file) => `${file}\t${(await lstat(join(root, file))).size}`));
+  await writeFile(
+    indexPath,
+    `# Every file in the workspace (${files.length}): <path relative to ${root}>\t<size in bytes>\n${lines.join("\n")}\n`,
+    "utf8",
+  );
+  return { root, files, indexPath };
 }
 
 async function resolvePatch(trajectory: Trajectory, diffBaseDir?: string): Promise<string | undefined> {
@@ -91,17 +132,5 @@ function extractUsage(trajectory: Trajectory): ScopeUsageEvidence {
     completionTokens: tokens.outputTokens,
     cachedTokens: tokens.cacheReadTokens + tokens.cacheWriteTokens,
     ...(tokens.cost ? { cost: tokens.cost } : {}),
-    trajectories: [{
-      trajectoryId: trajectory.id,
-      eventIndexes: trajectory.events.map((_, index) => index),
-    }],
   };
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  }
-  return value;
 }

@@ -8,12 +8,12 @@ Scope is a [Vally](https://microsoft.github.io/vally/) plugin that compares runs
 
 ## Add Scope to an existing Vally eval
 
-Requires Node.js >=22.14, Vally 0.20, and Copilot authentication with access to `gpt-5.6-terra`. Agent runs, judges, and synthesis use billable model requests.
+Requires Node.js >=22.14, Vally 0.20 or 0.21, and Copilot authentication with access to `gpt-6.1-terra`. Agent runs, judges, and synthesis use billable model requests.
 
 1. Install in your initialized eval project:
 
    ```sh
-   npm install --save-dev @microsoft/vally-cli@0.20.0 scope-vally
+   npm install --save-dev @microsoft/vally-cli@0.21.0 scope-vally
    ```
 
 2. Register both plugins in `.vally.yaml`:
@@ -21,14 +21,12 @@ Requires Node.js >=22.14, Vally 0.20, and Copilot authentication with access to 
    ```yaml
    plugins:
      grader:
-       - "./node_modules/scope-vally"
+       - "scope-vally"
      reporter:
-       - "./node_modules/scope-vally"
+       - "scope-vally"
    ```
 
-   The explicit directory works around Vally 0.20's resolution of Scope's import-only package entry.
-
-3. Set `defaults.judge_model: gpt-5.6-terra` in your eval and add a grader under the stimulus's `graders`:
+3. Set `defaults.judge_model: gpt-6.1-terra` in your eval and add a grader under the stimulus's `graders`:
 
    ```yaml
    - type: scope
@@ -48,7 +46,7 @@ Requires Node.js >=22.14, Vally 0.20, and Copilot authentication with access to 
 4. In your experiment, name the bare variant as `baseline` and vary only the extension. Then run:
 
    ```sh
-   export SCOPE_READOUT_MODEL=gpt-5.6-terra
+   export SCOPE_READOUT_MODEL=gpt-6.1-terra
    export SCOPE_READOUT_OUTPUT="$PWD/results/scope"
    npx --no-install vally experiment run experiment.yaml
    ```
@@ -57,7 +55,7 @@ Requires Node.js >=22.14, Vally 0.20, and Copilot authentication with access to 
 
 ## Read the evidence
 
-Open `results/scope/readout.json` for the comparison, behavior analysis, and recommended fixes. Check `scope-readout.manifest.json` for `finalization.status: succeeded`; a zero CLI exit alone does not guarantee a completed readout. Each trial also gets `trajectory.json` and `grade-result.json` beside Vally's run artifacts.
+Open `results/scope/readout.json` for the comparison, behavior analysis, and recommended fixes. Check `scope-readout.manifest.json` for `finalization.status: succeeded`; a zero CLI exit alone does not guarantee a completed readout. Each trial also gets `trajectory.json` (ATIF, with subagents embedded) and `grade-result.json` beside Vally's run artifacts. The readout's step citations point into that `trajectory.json`.
 
 The [walkthrough's verification step](docs/first-evaluation.md#5-run-and-inspect-the-readout) checks completeness and validates the readout. A single trial demonstrates the pipeline, not statistical significance: measure quality and total task cost, make a targeted change, and rerun.
 

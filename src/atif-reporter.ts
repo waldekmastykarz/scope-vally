@@ -1,50 +1,28 @@
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PlanReporter, RunArtifacts, RunSummary, TrialResult, TrialWorkItem } from "@microsoft/vally";
-import { convert, type Trajectory as AtifTrajectory } from "atifact";
-import { findFinalTrialDirectories, writeJsonAtomic } from "./trial-output.js";
+import { serializeAtif, toAtif, type AtifTrajectory } from "./atif.js";
+import { findFinalTrialDirectories } from "./trial-output.js";
 
-interface PendingAtifTrajectories {
-  itemId: string;
-  root: AtifTrajectory;
-  subagents: Map<string, AtifTrajectory>;
-}
-
+/** Writes each trial's ATIF trajectory, with subagents embedded, as `trajectory.json` in its trial directory. */
 export class AtifTrajectoryReporter implements PlanReporter {
-  private readonly pending = new Map<string, PendingAtifTrajectories>();
+  private readonly pending = new Map<string, AtifTrajectory>();
 
   async onTrialResult(event: { item: TrialWorkItem; result: TrialResult }): Promise<void> {
     if (!event.result.trajectory) return;
-
-    const converted = await convert(JSON.stringify(event.result.trajectory), {
-      format: "vally-json",
-      sourceName: event.item.id,
-    });
-    this.pending.set(event.item.id, {
-      itemId: event.item.id,
-      root: converted.trajectory,
-      subagents: converted.subagentTrajectories ?? new Map(),
-    });
+    this.pending.set(event.item.id, await toAtif(event.result.trajectory));
   }
 
   async onRunComplete(_summary: RunSummary, artifacts: RunArtifacts): Promise<void> {
     if (!artifacts.sessionLogsDir || this.pending.size === 0) return;
 
     const directories = await findFinalTrialDirectories(artifacts.sessionLogsDir);
-    for (const { itemId, root, subagents } of this.pending.values()) {
+    for (const [itemId, atif] of this.pending) {
       const outputDirectory = directories.get(itemId);
       if (!outputDirectory) continue;
-      await writeJsonAtomic(join(outputDirectory, "trajectory.json"), root);
-      for (const [agentId, trajectory] of subagents) {
-        await writeJsonAtomic(
-          join(outputDirectory, `trajectory.${safeSegment(agentId)}.json`),
-          trajectory,
-        );
-      }
+      const path = join(outputDirectory, "trajectory.json");
+      await writeFile(`${path}.pending`, serializeAtif(atif), "utf8");
+      await rename(`${path}.pending`, path);
     }
   }
-}
-
-function safeSegment(value: string): string {
-  const segment = value.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  return segment || "unnamed";
 }

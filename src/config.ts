@@ -23,6 +23,8 @@ export const scopeGraderConfigSchema = z
   .object({
     model: z.string().min(1),
     reasoning_effort: z.string().min(1).optional(),
+    // Injected by Vally from `defaults.judge_provider`, which Vally validates.
+    provider: z.record(z.string(), z.unknown()).optional(),
     scenario_type: z.enum(["code", "response"]),
     criteria_instructions: z.string().min(1).optional(),
     criteria: z.array(criterionSchema).min(1),

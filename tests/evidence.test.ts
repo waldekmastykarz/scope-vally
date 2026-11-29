@@ -1,7 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { preserveTrajectory } from "../src/evidence.js";
+import { createHash } from "node:crypto";
+import { indexWorkspace, preserveTrajectory } from "../src/evidence.js";
 
 const roots: string[] = [];
 
@@ -53,46 +54,21 @@ function trajectory(root: string) {
 }
 
 describe("preserveTrajectory", () => {
-  it("preserves a normalized live trajectory without raw ATIF", async () => {
+  it("preserves the trajectory as ATIF with its hash and usage", async () => {
     const root = await fixtureRoot();
     const result = await preserveTrajectory(trajectory(root) as never, join(root, "scope-output"));
 
-    expect(result.trajectory).not.toHaveProperty("raw");
-    expect(result.trajectory.events).toHaveLength(2);
-    expect(Object.isFrozen(result.trajectory)).toBe(true);
-    expect(result.references[0]).toMatchObject({
-      kind: "trajectory",
-      trajectoryId: "live-session",
-    });
-    const snapshot = JSON.parse(await readFile(result.references[0]!.path!, "utf8"));
-    expect(snapshot.events).toHaveLength(2);
-    expect(result.usage).toMatchObject({
+    expect(result.atif).toMatchObject({ schema_version: "ATIF-v1.8", session_id: "live-session" });
+    expect(result.references[0]).toMatchObject({ kind: "trajectory", path: result.trajectoryPath });
+    const written = await readFile(result.trajectoryPath, "utf8");
+    expect(JSON.parse(written)).toEqual(result.atif);
+    expect(result.atifSha256).toBe(createHash("sha256").update(written).digest("hex"));
+    expect(result.usage).toEqual({
       requests: 1,
       promptTokens: 10,
       completionTokens: 4,
       cachedTokens: 3,
       cost: { provider: "github-copilot", unit: "nano-aiu", amount: 25 },
-      trajectories: [{ trajectoryId: "live-session", eventIndexes: [0, 1] }],
-    });
-  });
-
-  it("ignores producer-specific raw input", async () => {
-    const root = await fixtureRoot();
-    const result = await preserveTrajectory(
-      { ...trajectory(root), raw: { arbitrary: true } } as never,
-      join(root, "scope-output"),
-    );
-
-    expect(result.trajectory).not.toHaveProperty("raw");
-  });
-
-  it("supports live trajectories without an artifact directory", async () => {
-    const root = await fixtureRoot();
-    const { artifactDir: _artifactDir, ...withoutArtifacts } = trajectory(root);
-    await expect(
-      preserveTrajectory(withoutArtifacts as never, join(root, "scope-output")),
-    ).resolves.toMatchObject({
-      trajectory: { id: "live-session" },
     });
   });
 
@@ -131,5 +107,26 @@ describe("preserveTrajectory", () => {
         join(root, "scope-output"),
       ),
     ).rejects.toThrow("Vally could not capture the workspace diff: git diff failed");
+  });
+});
+
+describe("indexWorkspace", () => {
+  it("lists every regular file, including build output, without following symlinks", async () => {
+    const root = await fixtureRoot();
+    const workspace = join(root, "workspace");
+    await mkdir(join(workspace, "dist"), { recursive: true });
+    await mkdir(join(workspace, "node_modules", "pkg"), { recursive: true });
+    await writeFile(join(workspace, "index.ts"), "export {};\n");
+    await writeFile(join(workspace, "dist", "index.js"), "export {};\n");
+    await writeFile(join(workspace, "node_modules", "pkg", "index.js"), "");
+    await writeFile(join(root, "outside.txt"), "secret");
+    await symlink(join(root, "outside.txt"), join(workspace, "link.txt"));
+
+    const result = await indexWorkspace(workspace, join(root, "index.txt"));
+
+    expect(result.files).toEqual(["dist/index.js", "index.ts", "node_modules/pkg/index.js"]);
+    const index = await readFile(result.indexPath, "utf8");
+    expect(index).toContain("dist/index.js\t11");
+    expect(index).not.toContain("link.txt");
   });
 });

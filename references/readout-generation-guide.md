@@ -201,7 +201,7 @@ run_cost_usd = uncached_input / 1e6 * input_rate
 
 Rules:
 - **Model rates:** look up the profile's `model` in `pricing.md`. For tiered models (a **Long context** tier), pick the tier by comparing the run's input token count against the listed threshold, exactly as the calculate-model-cost skill specifies. Claude models are not tiered.
-- **If the model is missing from `pricing.md`,** the table may be stale — refresh it per that skill's "Keeping Pricing Current" before computing. Do not guess rates.
+- **If the model is missing from `pricing.md`,** the table may be stale — refresh it per that skill's "Keeping Pricing Current". Do not guess rates. Until it is refreshed, report that profile's `avgCostUsd` as `null`, and `deltaCostUsd` as `null` for any comparison that involves it.
 - **Averages:** `profileResult.avgCostUsd = mean(run_cost_usd over all runs)`.
 - **Delta:** `deltaCostUsd = extension.avgCostUsd - baseline.avgCostUsd`, computed over **Select-passing runs only** (same rule as `deltaTokens` / `deltaDefects`), null for the baseline.
 - Keep `profileResult.tokens` / `deltaTokens` as diagnostic context; the headline cost is `avgCostUsd`.
@@ -373,6 +373,8 @@ One run may contain several root-cause records in the same group, but it contrib
 | `"create"` | `actionList.create[]` | priority, gap, runs, whatToBuild |
 | `"constraint"` | `actionList.constraints[]` | priority, rootCause, runs, description, affected |
 
+When `metadata.ownedAssets` is present, every fix item's `fixTarget` must start with an owned asset, optionally followed by a more specific location. Report a `"fix"` root cause whose target isn't owned as a constraint whose description names that target.
+
 ### Populating fix items
 
 For each fix root cause group:
@@ -460,7 +462,8 @@ When a criterion has many runs (e.g., 5), include evidence for all of them. When
 ```json
 {
   "runId": "<run._id>",
-  "turnNumber": "<behaviorObservation.turnNumber>",
+  "stepId": "<behaviorObservation.stepId>",
+  "subagentTrajectoryId": "<behaviorObservation.subagentTrajectoryId, when present>",
   "excerpt": "<behaviorObservation.evidence>"
 }
 ```
@@ -472,18 +475,15 @@ Use the root cause evidence and the action's behaviorChain:
 ```json
 {
   "runId": "<run._id where rootCause was observed>",
+  "stepId": "<rootCause.stepId, when present>",
+  "subagentTrajectoryId": "<rootCause.subagentTrajectoryId, when present>",
   "excerpt": "<rootCause.evidence>"
 }
 ```
 
-### When to include trajectory stepId
+### Trajectory step citations
 
-Including `stepId` requires reading `trajectory.json`, which is large. Include it when:
-
-1. The user explicitly asks for trajectory-level traceability
-2. The behavior has a `turnNumber` and the trajectory is small enough to scan
-
-To find the stepId: read `trajectory.json`, find `steps[turnNumber]` (0-indexed), and use its `step_id`.
+`stepId` is an ATIF `step_id` in the run's `trajectory.json` (`runs[].trajectoryRef`). Subagents are embedded in that file's `subagent_trajectories` array, and each numbers its steps from 1, so a step inside a subagent also needs `subagentTrajectoryId`, the subagent's `trajectory_id`. Without `subagentTrajectoryId`, the step is in the root trajectory. Copy both values from the grader's citations; never derive a step from a position in an array.
 
 ## Worked example: criteria breakdown with evidence
 
@@ -517,7 +517,7 @@ Produces:
 
 Given 5 runs for the "Azure MCP + Skills" profile where 3 runs show SkippedInvocation for the documentation tool:
 
-| Run ID | Behavior | Turn | Evidence excerpt |
+| Run ID | Behavior | Step | Evidence excerpt |
 |---|---|---|---|
 | aaa111 | SkippedInvocation | 5 | "Agent never named or considered this tool..." |
 | bbb222 | SkippedInvocation | 4 | "Agent provided explanation from base model..." |
@@ -533,9 +533,9 @@ Produces:
   "surface": "MCPTools",
   "source": "mcp_azure_mcp_documentation",
   "evidence": [
-    { "runId": "aaa111", "turnNumber": 5, "excerpt": "Agent never named or considered this tool..." },
-    { "runId": "bbb222", "turnNumber": 4, "excerpt": "Agent provided explanation from base model..." },
-    { "runId": "ccc333", "turnNumber": 6, "excerpt": "Documentation tool available but not invoked..." }
+    { "runId": "aaa111", "stepId": 5, "excerpt": "Agent never named or considered this tool..." },
+    { "runId": "bbb222", "stepId": 4, "excerpt": "Agent provided explanation from base model..." },
+    { "runId": "ccc333", "stepId": 6, "excerpt": "Documentation tool available but not invoked..." }
   ]
 }
 ```

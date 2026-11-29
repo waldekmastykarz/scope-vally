@@ -1,0 +1,17 @@
+name: ms-learn-mcp-impact
+evals: ["eval.yaml"]
+matrix:
+  model:
+    path: /defaults/model
+    values:
+      - gpt-6.1-terra
+      - claude-sonnet-5.5
+      - auto
+  mcp:
+    path: /environment/mcpServers/microsoft-learn
+    values:
+      - bare: null
+      - with-learn-mcp:
+          type: http
+          url: https://learn.microsoft.com/api/mcp
+baseline: { model: gpt-6.1-terra, mcp: bare }

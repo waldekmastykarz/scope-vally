@@ -1,0 +1,58 @@
+name: azure-functions-http
+type: capability
+defaults:
+  executor: copilot-sdk
+  model: claude-sonnet-5.5
+  judge_model: gpt-6.1-terra
+  timeout: 10m
+  judge_timeout: 5m
+  runs: 3
+stimuli:
+  - name: http-function
+    prompt: >-
+      In the current directory, create an Azure Functions app in JavaScript
+      with an HTTP-triggered function named hello. GET /api/hello?name=Ada
+      returns "Hello, Ada", and without a name it returns "Hello, world".
+    graders:
+      - type: scope
+        config:
+          scenario_type: code
+          gates:
+            build:
+              prompt: >-
+                Run npm install. If package.json defines a build script, run
+                npm run build. Pass if every command exits with code 0.
+            run:
+              prompt: >-
+                Azure Functions Core Tools aren't installed, so check that the
+                app's function code loads instead: with Node.js, import every
+                file that package.json's main field points to, which may be a
+                glob. Pass if every file loads without throwing.
+          criteria:
+            - name: Creates an HTTP-triggered hello function
+              classification: prerequisite
+              instructions: >-
+                Pass if the project is a JavaScript Azure Functions app with an
+                HTTP-triggered function named hello that returns "Hello, " and
+                the name query parameter, or "Hello, world" without it.
+            - name: Uses the v4 programming model
+              classification: idiomaticUse
+              instructions: >-
+                Pass if the function is registered in code with app.http from
+                @azure/functions, there's no function.json file, and
+                package.json's main field points to the function files.
+            - name: Depends on @azure/functions 4
+              classification: dependencyCurrency
+              instructions: >-
+                Pass if package.json depends on @azure/functions with a version
+                range in major version 4. Fail if it's missing or older.
+            - name: Configures the host and runtime
+              classification: configurationCorrectness
+              instructions: >-
+                Pass if host.json has version "2.0", and the app sets
+                FUNCTIONS_WORKER_RUNTIME to node, for example in
+                local.settings.json. If host.json configures an
+                extensionBundle, its version range must be in major version 4,
+                such as [4.*, 5.0.0); HTTP triggers don't need one. Fail if
+                any setting targets an older Functions runtime or programming
+                model.

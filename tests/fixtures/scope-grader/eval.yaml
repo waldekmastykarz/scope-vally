@@ -1,0 +1,20 @@
+name: scope-plugin-fixture
+type: capability
+defaults:
+  model: gpt-6.1-terra
+  judge_model: gpt-6.1-terra
+
+stimuli:
+  - name: scope-fixture
+    prompt: Create a text file named answer.txt containing the word ready.
+    graders:
+      - type: scope
+        config:
+          scenario_type: code
+          criteria:
+            - name: Uses the requested text format
+              classification: prerequisite
+              instructions: Pass only if answer.txt is plain text and contains ready.
+            - name: Contains no unrelated output
+              classification: idiomaticUse
+              instructions: Pass only if the workspace contains no unrelated generated files.

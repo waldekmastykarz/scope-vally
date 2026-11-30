@@ -1,0 +1,11 @@
+name: node-test-skill-impact
+evals: ["eval.yaml"]
+vary: ["/environment/skills"]
+baseline: bare
+variants:
+  bare:
+    environment:
+      skills: []
+  with-skill:
+    environment:
+      skills: ["./skills/node-test"]

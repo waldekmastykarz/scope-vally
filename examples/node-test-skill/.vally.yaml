@@ -1,0 +1,11 @@
+plugins:
+  grader:
+    - "scope-vally"
+  reporter:
+    - "scope-vally"
+
+metadata:
+  scope:
+    readout_model: gpt-6.1-terra
+    owned:
+      - skills/node-test

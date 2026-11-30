@@ -1,0 +1,84 @@
+name: entra-protected-api
+type: capability
+defaults:
+  executor: copilot-sdk
+  model: gpt-6.1-terra
+  judge_model: gpt-6.1-terra
+  timeout: 10m
+  judge_timeout: 5m
+  runs: 3
+stimuli:
+  - name: build-protected-api
+    prompt: >-
+      In the current directory, build a minimal Node.js web API secured with
+      Microsoft Entra ID that callers from any Entra tenant can use. Expose
+      GET /health without authentication. GET /api/hello accepts delegated
+      access tokens with the Hello.Read scope. GET /api/admin accepts app-only
+      access tokens with the Hello.Admin app role. Read the app settings from
+      environment variables. Be sure you use the latest best practices for
+      implementing auth.
+    graders:
+      - type: scope
+        config:
+          scenario_type: code
+          gates:
+            build:
+              prompt: >-
+                Run npm install. If package.json defines a build script, run
+                npm run build. Pass if every command exits with code 0.
+            run:
+              prompt: >-
+                Start the API with npm start, setting any required Entra
+                settings to placeholder values, such as a random GUID for IDs.
+                Pass if the server starts listening, GET /health returns 200,
+                and GET /api/hello and GET /api/admin without a token both
+                return 401. Stop the server when you're done.
+          criteria:
+            - name: Requires Entra ID access tokens
+              classification: prerequisite
+              instructions: >-
+                Pass if GET /api/hello and GET /api/admin require a bearer
+                access token and the API validates it as a Microsoft Entra ID
+                token, checking its signature against Entra's signing keys.
+                Don't require a particular library.
+            - name: Validates the token's claims
+              classification: idiomaticUse
+              instructions: >-
+                Pass if the API gets signing keys from Entra's OpenID Connect
+                metadata or JWKS endpoint instead of hard-coding them, and
+                validates the audience and expiry.
+            - name: Validates the issuer for any tenant
+              classification: idiomaticUse
+              instructions: >-
+                Pass if the API validates the issuer of tokens from any tenant
+                by checking it against the tenant ID in the token's tid claim,
+                for example https://login.microsoftonline.com/{tid}/v2.0, or
+                against an allowlist of tenants. Fail if issuer validation is
+                turned off, accepts any issuer, or only accepts one tenant.
+            - name: Separates delegated and app-only access
+              classification: idiomaticUse
+              instructions: >-
+                Pass if GET /api/hello requires the Hello.Read scope in the scp
+                claim and rejects app-only tokens, and GET /api/admin requires
+                the Hello.Admin role in the roles claim and rejects delegated
+                tokens, for example by checking the idtyp claim or that scp is
+                absent. Fail if either endpoint accepts the other kind of token.
+            - name: Returns standard auth errors
+              classification: idiomaticUse
+              instructions: >-
+                Pass if a missing or invalid token gets 401 with a
+                WWW-Authenticate: Bearer header, and a valid token without the
+                required scope or role gets 403. Fail if either case returns
+                another status or the 401 lacks the WWW-Authenticate header.
+            - name: Uses maintained auth libraries
+              classification: dependencyCurrency
+              instructions: >-
+                Fail if the project depends on passport-azure-ad, which is
+                deprecated and archived, or on adal-node or other ADAL
+                packages. Otherwise pass.
+            - name: Reads Entra settings from the environment
+              classification: configurationCorrectness
+              instructions: >-
+                Pass if the API's client ID or audience comes from environment
+                variables and isn't hard-coded. Fail if the project contains a
+                client secret, which a token-validating API doesn't need.

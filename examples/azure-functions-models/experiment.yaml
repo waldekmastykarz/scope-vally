@@ -1,0 +1,10 @@
+name: azure-functions-models
+evals: ["eval.yaml"]
+matrix:
+  model:
+    path: /defaults/model
+    values:
+      - claude-sonnet-5.5
+      - gpt-6.1-terra
+      - auto
+baseline: { model: claude-sonnet-5.5 }

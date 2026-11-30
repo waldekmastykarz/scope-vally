@@ -1,0 +1,42 @@
+import { basename } from "node:path";
+import { modelDisplayName } from "./pricing.js";
+import type { ScopeReporterProfile, ScopeReporterTrial } from "./reporter-contract.js";
+
+/**
+ * Human-friendly profile labels for readouts, such as `Claude Sonnet 5.5 + microsoft-learn MCP` or
+ * `Auto (GPT-6.1 Terra)`, instead of variant names like `model=auto,mcp=bare`. A label shared by several
+ * profiles gets the variant name appended so labels stay unique.
+ */
+export function profileLabels(profiles: ScopeReporterProfile[], trials: ScopeReporterTrial[]): Map<string, string> {
+  const labels = new Map(profiles.map((profile) => [profile.id, deriveLabel(profile, trials)]));
+  const counts = new Map<string, number>();
+  for (const label of labels.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+  for (const profile of profiles) {
+    const label = labels.get(profile.id)!;
+    if (counts.get(label)! > 1) labels.set(profile.id, `${label} (${profile.name})`);
+  }
+  return labels;
+}
+
+function deriveLabel(profile: ScopeReporterProfile, trials: ScopeReporterTrial[]): string {
+  const extensions = profile.extensions.map((extension) => extension.startsWith("mcp:")
+    ? `${extension.slice(4)} MCP`
+    : `${basename(extension.replace(/[\\/]+$/, ""))} skill`);
+  return [modelLabel(profile, trials), ...extensions].join(" + ");
+}
+
+/** A router such as `auto` reports the model it chose as `auto [gpt-6.1-terra]`; the label names both. */
+function modelLabel(profile: ScopeReporterProfile, trials: ScopeReporterTrial[]): string {
+  const routed = new Set<string>();
+  for (const trial of trials) {
+    if (trial.profile.id !== profile.id) continue;
+    const match = /\[(.+)\]\s*$/.exec(String(trial.trajectoryMetadata.modelDisplayName ?? ""));
+    if (match?.[1] && match[1] !== profile.model) routed.add(displayModel(match[1]));
+  }
+  const model = displayModel(profile.model);
+  return routed.size > 0 ? `${model} (${[...routed].sort().join(", ")})` : model;
+}
+
+function displayModel(model: string): string {
+  return modelDisplayName(model) ?? `${model.charAt(0).toUpperCase()}${model.slice(1)}`;
+}

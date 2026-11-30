@@ -1,0 +1,48 @@
+name: node-test-skill
+type: capability
+defaults:
+  executor: copilot-sdk
+  model: gpt-6.1-terra
+  judge_model: gpt-6.1-terra
+  timeout: 10m
+  judge_timeout: 5m
+  runs: 3
+agent_environment:
+  files:
+    - src: ./starter/package.json
+      dest: package.json
+    - src: ./starter/src/slugify.js
+      dest: src/slugify.js
+stimuli:
+  - name: add-tests
+    prompt: >-
+      Add unit tests for the slugify function in src/slugify.js, and make npm
+      test run them. Cover its documented behavior and edge cases.
+    graders:
+      - type: scope
+        config:
+          scenario_type: code
+          criteria:
+            - name: Tests slugify and runs them with npm test
+              classification: prerequisite
+              instructions: >-
+                Pass if the project has unit tests that call slugify and
+                package.json defines a test script that runs them. Don't
+                require a particular test framework.
+            - name: Uses Node's built-in test runner
+              classification: idiomaticUse
+              instructions: >-
+                Pass if the tests import from node:test and use node:assert or
+                node:assert/strict, and the test script runs node --test.
+            - name: Adds no test dependencies
+              classification: dependencyCurrency
+              instructions: >-
+                Fail if package.json lists a test framework or assertion
+                library, such as jest, mocha, vitest, ava, tap, or chai, in
+                dependencies or devDependencies. Otherwise pass.
+            - name: Covers edge cases and errors
+              classification: idiomaticUse
+              instructions: >-
+                Pass if the tests cover accented letters, runs of separators,
+                leading and trailing separators, the maxLength option, and the
+                TypeError for a non-string title.

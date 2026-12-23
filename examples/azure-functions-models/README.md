@@ -11,7 +11,7 @@ To evaluate your own technology, replace the prompt with a task developers ask a
 ## Run it
 
 ```sh
-npm install --save-dev @microsoft/vally-cli@0.21.0 scope-vally
+npm install --save-dev @microsoft/vally-cli@0.23.0 scope-vally
 npx --no-install vally experiment run experiment.yaml
 ```
 

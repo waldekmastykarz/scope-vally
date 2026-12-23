@@ -19,12 +19,12 @@ For example, from one run of [examples/ms-learn-mcp](examples/ms-learn-mcp), whe
 
 ## Try it
 
-You need Node.js 22.14 or later and a GitHub Copilot subscription. Agent runs, judges, and the readout use billable Copilot requests. In our runs, an example took 5 to 15 minutes and cost about $1 to $4, most of it for the judges.
+You need Node.js 22.15 or later and a GitHub Copilot subscription. Agent runs, judges, and the readout use billable Copilot requests. In our runs, an example took 5 to 15 minutes and cost about $1 to $4, most of it for the judges.
 
 1. Copy an example from [examples](examples), for instance [ms-learn-mcp](examples/ms-learn-mcp), into an empty folder, and install Vally and Scope there:
 
    ```sh
-   npm install --save-dev @microsoft/vally-cli@0.21.0 scope-vally
+   npm install --save-dev @microsoft/vally-cli@0.23.0 scope-vally
    ```
 
 2. Sign in to Copilot with `npx @github/copilot login`. For automation, set `COPILOT_GITHUB_TOKEN` to a fine-grained token with the **Copilot Requests** permission instead.

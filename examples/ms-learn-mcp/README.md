@@ -10,10 +10,10 @@ The prompt doesn't tell the agent to use the MCP server, because the bare varian
 
 ## Run it
 
-Requires Node.js >=22.14 and Copilot authentication with access to `claude-sonnet-5.5` and `gpt-6.1-terra`, which judges the runs and writes the readout. In our runs, the six trials took about 15 minutes and cost up to about $3.50: $0.70 for the agents, and the rest for judges and the readout.
+Requires Node.js >=22.15 and Copilot authentication with access to `claude-sonnet-5.5` and `gpt-6.1-terra`, which judges the runs and writes the readout. In our runs, the six trials took about 15 minutes and cost up to about $3.50: $0.70 for the agents, and the rest for judges and the readout.
 
 ```sh
-npm install --save-dev @microsoft/vally-cli@0.21.0 scope-vally
+npm install --save-dev @microsoft/vally-cli@0.23.0 scope-vally
 npx --no-install vally experiment run experiment.yaml --dry-run
 npx --no-install vally experiment run experiment.yaml
 ```

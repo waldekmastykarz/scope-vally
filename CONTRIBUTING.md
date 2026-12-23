@@ -10,7 +10,7 @@ Open an issue before substantial changes so the approach can be agreed before im
 
 Requirements:
 
-- Node.js 22.14 or later
+- Node.js 22.15 or later
 - GitHub Copilot authentication for live evaluation workflows
 
 Install dependencies, build, and run the test suite:
